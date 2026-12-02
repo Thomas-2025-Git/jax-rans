@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
-from jaxrans.solvers.driver import ExitReason, run_to_steady
+import numpy as np
+import pytest
+
+from jaxrans.solvers.driver import ExitReason, run_in_time, run_to_steady, steps_to
 
 
 def decay(rates):
@@ -82,3 +85,50 @@ def test_ctrl_c_stops_with_the_last_completed_block() -> None:
                                    on_block=on_block)
     assert history.reason == ExitReason.INTERRUPTED
     assert history.n_iters == 30 and abs(float(state) - 0.999 ** 30) < 1e-14
+
+
+# --- The march in time ---------------------------------------------------------
+
+
+def counting(x):
+    """The state counts the steps; each step records its number, twice over."""
+    return x + 1, {"n": x + 1, "pair": jnp.stack([x + 1.0, -(x + 1.0)])}
+
+
+def test_a_march_in_time_stacks_the_records_of_every_step() -> None:
+    seen = []
+    state, march = run_in_time(counting, jnp.asarray(0), n_steps=25, block_steps=10,
+                               on_block=lambda taken, state, outputs: seen.append((taken, int(state), len(outputs["n"]))))
+    # Two blocks of 10 and one of 5: the count is exact, not rounded up to a block.
+    assert int(state) == 25 and march.n_steps == 25 and march.reason == ExitReason.COMPLETED
+    assert seen == [(10, 10, 10), (20, 20, 10), (25, 25, 5)]
+    assert np.array_equal(march.outputs["n"], np.arange(1, 26)) and march.outputs["pair"].shape == (25, 2)
+    assert np.array_equal(march.outputs["pair"][:, 1], -np.arange(1.0, 26.0))
+    assert march.seconds >= march.first_block_seconds > 0.0
+
+
+def test_a_non_finite_record_stops_the_march() -> None:
+    step = lambda x: (x + 1, {"value": jnp.where(x >= 12, jnp.nan, 1.0)})  # noqa: E731
+    state, march = run_in_time(step, jnp.asarray(0), n_steps=100, block_steps=10)
+    assert march.reason == ExitReason.NON_FINITE and march.n_steps == 20 and int(state) == 20
+    assert np.isnan(march.outputs["value"][12]) and march.outputs["value"].shape == (20,)
+
+
+def test_a_non_finite_state_stops_the_march() -> None:
+    _, march = run_in_time(counting, jnp.asarray(0), n_steps=100, block_steps=10,
+                           finite_check=lambda state: state < 30)
+    assert march.reason == ExitReason.NON_FINITE and march.n_steps == 30
+
+
+def test_the_caller_can_stop_the_march() -> None:
+    _, march = run_in_time(counting, jnp.asarray(0), n_steps=100, block_steps=10,
+                           on_block=lambda taken, state, outputs: taken >= 40)
+    assert march.reason == ExitReason.STOPPED and march.n_steps == 40
+
+
+@pytest.mark.parametrize("time, dt, steps", [(0.3, 0.1, 3), (1.0, 0.125, 8), (1.0, 0.3, 4), (2.0, 0.05, 40),
+                                             (0.05, 0.1, 1)])
+def test_the_step_count_of_a_physical_time(time, dt, steps) -> None:
+    """The ceiling, without one step too many when the quotient is an integer
+    in exact arithmetic only (0.3 / 0.1 = 2.9999999999999996)."""
+    assert steps_to(time, dt) == steps

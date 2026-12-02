@@ -6,6 +6,10 @@ devices along the leading axis with no communication; or one case may be
 split over devices in slabs of its canvas (``slabs``): the residual's
 stencils exchange their halos explicitly (``numerics/slabs.py``), XLA
 partitions the rest of the step (GSPMD).
+
+``run_in_time`` marches a fixed number of physical steps the same way (a
+time-accurate run has no convergence test, and its step returns a record per
+step, not a residual), on one device.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ class ExitReason:
     NON_FINITE = "non_finite"
     STALLED = "stalled"
     INTERRUPTED = "interrupted"
+    COMPLETED = "completed"
+    STOPPED = "stopped"
 
 
 @dataclass
@@ -226,3 +232,72 @@ def run_to_steady(
         case_reasons=tuple(reasons) if residual.ndim > 1 else (),
         monitors=Monitors(*(np.concatenate(m) for m in zip(*reports))) if reports else None,
     )
+
+
+@dataclass
+class TimeMarch:
+    """A march in time: ``outputs``, the step's record stacked over the steps
+    taken (a pytree of arrays ``(n_steps, ...)``); ``reason``: ``COMPLETED``,
+    ``STOPPED`` (by ``on_block``) or ``NON_FINITE``; times as in
+    ``ConvergenceHistory``."""
+
+    outputs: Any
+    reason: str
+    n_steps: int
+    seconds: float = float("nan")
+    first_block_seconds: float = float("nan")
+
+
+def steps_to(time: float, dt: float) -> int:
+    """Steps of ``dt`` that reach ``time``: the ceiling, a quotient within
+    round-off of an integer taken as that integer (0.3 / 0.1 is 3 steps)."""
+    quotient = time / dt
+    nearest = round(quotient)
+    return int(nearest) if abs(quotient - nearest) <= 1e-9 * max(1.0, abs(quotient)) else int(np.ceil(quotient))
+
+
+def run_in_time(
+    step: Callable[[Any], tuple[Any, Any]],
+    state: Any,
+    *,
+    n_steps: int,
+    block_steps: int = 20,
+    on_block: Callable[[int, Any, Any], bool | None] | None = None,
+    finite_check: Callable[[Any], Array] | None = None,
+) -> tuple[Any, TimeMarch]:
+    """Take ``n_steps`` of ``step`` (``state -> (state, outputs)``, ``outputs``
+    a pytree of arrays), ``block_steps`` per device call; the last block is
+    shorter when ``n_steps`` is no multiple (one more compilation).
+
+    ``on_block(steps taken, state, block outputs)`` runs between blocks, the
+    outputs as NumPy arrays ``(block, ...)``; returning true stops the march.
+    A non-finite output, or a false ``finite_check(state)``, stops it as
+    ``NON_FINITE``; the outputs up to and including that block are kept.
+    """
+    if n_steps < 1 or block_steps < 1:
+        raise ValueError(f"n_steps and block_steps must be >= 1, got {n_steps} and {block_steps}")
+    blocks: dict[int, Callable] = {}
+    taken, reason = 0, ExitReason.COMPLETED
+    collected: list[Any] = []
+    started = time.perf_counter()
+    first_block = float("nan")
+    while taken < n_steps:
+        length = min(block_steps, n_steps - taken)
+        if length not in blocks:
+            blocks[length] = make_block(step, length)
+        state, outputs = blocks[length](state)
+        outputs = jax.tree_util.tree_map(np.asarray, outputs)
+        if not collected:
+            first_block = time.perf_counter() - started
+        collected.append(outputs)
+        taken += length
+        stop = on_block(taken, state, outputs) if on_block is not None else False
+        finite = all(np.all(np.isfinite(leaf)) for leaf in jax.tree_util.tree_leaves(outputs))
+        if not finite or (finite_check is not None and not bool(finite_check(state))):
+            reason = ExitReason.NON_FINITE
+            break
+        if stop and taken < n_steps:
+            reason = ExitReason.STOPPED
+            break
+    stacked = jax.tree_util.tree_map(lambda *leaves: np.concatenate(leaves), *collected)
+    return state, TimeMarch(stacked, reason, taken, time.perf_counter() - started, first_block)
