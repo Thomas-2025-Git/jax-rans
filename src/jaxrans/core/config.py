@@ -213,3 +213,41 @@ class ImplicitConfig:
             raise ValueError(
                 f"krylov_success must lie in (0, 1), got {self.krylov_success}"
             )
+
+
+TIME_MODELS: tuple[str, ...] = ("steady", "implicit_unsteady")
+"""What the run computes: the steady state, or the flow in time by dual time
+stepping (solvers/unsteady.py)."""
+
+
+@dataclass(frozen=True)
+class UnsteadyConfig:
+    """A time-accurate run (solvers/unsteady.py; meanings in
+    ``docs/case_reference.md``, the measured defaults in ``docs/dev/notes.md``).
+    ``time_step`` and ``max_physical_time`` are in convective units,
+    ``reference_length / U_inf``; the run ends at ``max_physical_time`` or
+    after ``max_steps``, whichever comes first (at least one is given)."""
+
+    time_step: float
+    temporal_discretization: str = "bdf1"
+    max_inner_iters: int = 20
+    inner_tol: float = 3.0
+    max_physical_time: float | None = None
+    max_steps: int | None = None
+    save_interval: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.time_step > 0.0:
+            raise ValueError(f"time_step must be positive, got {self.time_step}")
+        if self.max_inner_iters < 1:
+            raise ValueError(f"max_inner_iters must be >= 1, got {self.max_inner_iters}")
+        if not self.inner_tol > 0.0:
+            raise ValueError(f"inner_tol must be positive, got {self.inner_tol}")
+        if self.max_physical_time is None and self.max_steps is None:
+            raise ValueError("give max_physical_time or max_steps (or both: the first reached ends the run)")
+        if self.max_physical_time is not None and not self.max_physical_time > 0.0:
+            raise ValueError(f"max_physical_time must be positive or null, got {self.max_physical_time}")
+        if self.max_steps is not None and self.max_steps < 1:
+            raise ValueError(f"max_steps must be >= 1 or null, got {self.max_steps}")
+        if self.save_interval is not None and self.save_interval < 1:
+            raise ValueError(f"save_interval must be >= 1 or null, got {self.save_interval}")

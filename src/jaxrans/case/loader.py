@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 from ..core import constants
-from ..core.config import FlowConditions, ImplicitConfig, NumericsConfig
+from ..core.config import FlowConditions, ImplicitConfig, NumericsConfig, UnsteadyConfig
 from ..geometry.elements import ROLES
 from ..mesh.atlas import Atlas, build_atlas, lift_atlas
 from ..mesh.coarsen import coarsen as coarsen_mesh
@@ -36,7 +36,8 @@ class CaseError(ValueError):
 @dataclass(frozen=True)
 class Case:
     """One case, resolved. ``conditions``: those the case names (patch -> kind);
-    ``raw``: the two documents after overrides, saved with every result."""
+    ``raw``: the two documents after overrides, saved with every result;
+    ``unsteady``: the time-accurate run's settings, ``None`` for a steady case."""
 
     name: str
     description: str
@@ -55,6 +56,7 @@ class Case:
     """The freestream in physical units (case/freestream.py)."""
     warnings: tuple[str, ...] = ()
     """Inputs worth a second look (implausible values)."""
+    unsteady: UnsteadyConfig | None = None
 
     def grid(self, coarsen: int = 0) -> Atlas:
         """The grid, every patch given its condition, packed for the solver;
@@ -287,6 +289,46 @@ def resolve_conditions(named: dict[str, str], grid_patches: list[str], flow: Flo
     return {p: named.get(p, defaults.get(p)) for p in grid_patches}
 
 
+STEADY_ONLY = ("max_iters", "tol", "settle_orders", "forces_tol", "grid_sequencing")
+"""``convergence`` keys that a time-accurate run has no use for."""
+
+
+def _unsteady(numerical_doc: dict, stepping: dict, numerics: NumericsConfig, block_iters: int) -> UnsteadyConfig | None:
+    """The ``unsteady`` section, for ``time_model`` ``implicit_unsteady``; every
+    setting such a run would ignore is refused, not dropped."""
+    given = _section(numerical_doc, NUMERICAL_FILE, "unsteady")
+    model = stepping["time_model"]
+    if model == "steady":
+        if given:
+            raise CaseError(f"'unsteady.{sorted(given)[0]}' given for a steady case; set "
+                            "'time_integration.time_model' to 'implicit_unsteady'")
+        return None
+    where = f"'time_integration.time_model' = '{model}'"
+    if numerics.solver != "implicit":
+        raise CaseError(f"{where} needs 'time_integration.solver' = 'implicit' (dual time stepping iterates "
+                        f"with the Newton-Krylov step), got {numerics.solver!r}")
+    convergence = _section(numerical_doc, NUMERICAL_FILE, "convergence")
+    for key in STEADY_ONLY:
+        if key in convergence and not (key == "grid_sequencing" and convergence[key] == 0):
+            raise CaseError(f"'convergence.{key}' does not apply with {where}: the run ends at "
+                            "'unsteady.max_physical_time' or 'unsteady.max_steps', and each step at "
+                            "'unsteady.inner_tol' or 'unsteady.max_inner_iters'")
+    if numerics.far_field != "characteristic":
+        raise CaseError(f"the far-field model 'point_vortex' does not apply with {where}: its vortex follows "
+                        "the current lift at once, a steady-state correction; use 'freestream'")
+    values = _values(given, NUMERICAL_FILE, "unsteady")
+    if values["time_step"] is None:
+        raise CaseError(f"missing 'unsteady.time_step' ({where})")
+    try:
+        config = UnsteadyConfig(**values)
+    except ValueError as error:
+        raise CaseError(f"'unsteady': {error}") from None
+    if config.save_interval is not None and config.save_interval % block_iters:
+        raise CaseError(f"'unsteady.save_interval' = {config.save_interval} must be a multiple of "
+                        f"'convergence.block_iters' = {block_iters}: the fields are written between device calls")
+    return config
+
+
 def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path(".")) -> Case:
     """A ``Case`` from the two documents; ``CaseError`` names the offending key
     (value ranges: ``ValueError`` from the configs)."""
@@ -321,6 +363,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         raise CaseError(f"'convergence.block_iters' must be >= 1, got {block_iters}")
     if convergence["grid_sequencing"] < 0:
         raise CaseError(f"'convergence.grid_sequencing' must be >= 0, got {convergence['grid_sequencing']}")
+    unsteady = _unsteady(numerical_doc, stepping, numerics, block_iters)
 
     directory = Path(directory)
     output = Path(general["save_path"])
@@ -337,6 +380,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         block_iters=block_iters,
         directory=directory,
         sequencing=convergence["grid_sequencing"],
+        unsteady=unsteady,
         raw={"case": case_doc, "numerical": numerical_doc},
         freestream=freestream,
         warnings=tuple(warnings),

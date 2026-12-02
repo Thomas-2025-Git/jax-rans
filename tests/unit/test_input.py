@@ -233,3 +233,59 @@ def test_every_command_line_option_is_in_the_guide() -> None:
         for action in parser._actions:
             for option in action.option_strings:
                 assert f"`{option}`" in guide, f"{name} {option}"
+
+
+# --- Time-accurate cases ---------------------------------------------------------
+
+
+def unsteady(**numerical) -> tuple[dict, dict]:
+    """``minimal()`` as the smallest time-accurate case, sections of ``numerical`` merged in."""
+    case, _ = minimal()
+    document = {"time_integration": {"time_model": "implicit_unsteady", "solver": "implicit"},
+                "unsteady": {"time_step": 0.05, "max_steps": 40}}
+    for section, values in numerical.items():
+        document.setdefault(section, {}).update(values)
+    return case, document
+
+
+def test_a_time_accurate_case_parses_into_its_config() -> None:
+    case = parse_case(*unsteady(unsteady={"temporal_discretization": "bdf2", "save_interval": 40,
+                                          "max_physical_time": 1.0}))
+    assert case.unsteady.time_step == 0.05 and case.unsteady.temporal_discretization == "bdf2"
+    assert (case.unsteady.max_steps, case.unsteady.max_physical_time, case.unsteady.save_interval) == (40, 1.0, 40)
+    assert case.block_iters == 20
+    assert parse_case(*minimal()).unsteady is None
+
+
+@pytest.mark.parametrize("numerical, message", [
+    ({"time_integration": {"solver": "explicit"}}, "time_integration.solver"),
+    ({"convergence": {"grid_sequencing": 1}}, "convergence.grid_sequencing"),
+    ({"convergence": {"tol": 1e-8}}, "convergence.tol"),
+    ({"convergence": {"forces_tol": None}}, "convergence.forces_tol"),
+    ({"convergence": {"max_iters": 100}}, "convergence.max_iters"),
+    ({"unsteady": {"time_step": None}}, "unsteady.time_step"),
+    ({"unsteady": {"time_step": -0.1}}, "time_step must be positive"),
+    ({"unsteady": {"max_steps": None}}, "max_physical_time or max_steps"),
+    ({"unsteady": {"temporal_discretization": "bdf3"}}, "bdf3"),
+    ({"unsteady": {"save_interval": 30}}, "multiple of 'convergence.block_iters'"),
+    ({"unsteady": {"max_inner_iters": 0}}, "max_inner_iters"),
+])
+def test_a_time_accurate_case_refuses_what_it_would_ignore(numerical, message) -> None:
+    case, document = unsteady(**numerical)
+    if numerical == {"unsteady": {"time_step": None}}:
+        del document["unsteady"]["time_step"]
+    with pytest.raises(CaseError, match=message):
+        parse_case(case, document)
+
+
+def test_a_time_accurate_case_refuses_the_point_vortex_far_field() -> None:
+    case, document = unsteady()
+    case["boundary_conditions"] = {"farfield": {"type": "far_field", "model": "point_vortex"}}
+    with pytest.raises(CaseError, match="point_vortex"):
+        parse_case(case, document)
+
+
+def test_a_steady_case_refuses_the_unsteady_section() -> None:
+    case, _ = minimal()
+    with pytest.raises(CaseError, match="unsteady.time_step"):
+        parse_case(case, {"unsteady": {"time_step": 0.1}})

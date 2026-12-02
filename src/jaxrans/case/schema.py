@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import constants
-from ..core.config import TURBULENCE_MODELS, ImplicitConfig, NumericsConfig
+from ..core.config import TIME_MODELS, TURBULENCE_MODELS, ImplicitConfig, NumericsConfig, UnsteadyConfig
 from ..mesh.assemble import FORMATS
 from ..mesh.block import CONDITION_KINDS
 from ..mesh.generate import Spacing
@@ -22,6 +22,7 @@ from ..numerics.limiters import LIMITERS
 from ..numerics.riemann import FLUXES
 from ..solvers.explicit import RK_SCHEMES
 from ..solvers.preconditioners import PRECONDITIONERS
+from ..solvers.unsteady import TIME_SCHEMES
 from .domain import GRIDS
 
 REQUIRED = "required"
@@ -63,7 +64,7 @@ def _sorted(registry) -> tuple[str, ...]:
     return tuple(sorted(registry))
 
 
-_N, _I = NumericsConfig, ImplicitConfig
+_N, _I, _U = NumericsConfig, ImplicitConfig, UnsteadyConfig
 
 CASE: dict[str, tuple[Key, ...]] = {
     "general": (
@@ -175,6 +176,9 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
             "limiter `none`"),
     ),
     "time_integration": (
+        Key("time_model", "string", "steady", "`steady` marches in pseudo-time to the steady state; "
+            "`implicit_unsteady` marches in physical time by dual time stepping (section `unsteady`, "
+            "solver `implicit`; docs/unsteady.md)", choices=TIME_MODELS),
         Key("solver", "string", None, "`implicit` (Newton-Krylov) or `explicit` (multistage Runge-Kutta, "
             "local time step)", choices=("explicit", "implicit"),
             default_text="`implicit` for a viscous case, `explicit` for an inviscid one"),
@@ -197,19 +201,34 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
         Key("max_relative_update", "number|null", _I.max_relative_update, "bound on a step's relative change "
             "of density, pressure and nu~ (0.2 for SA at incidence)"),
     ),
+    "unsteady": (
+        Key("time_step", "number", None, "physical time step, constant, in convective units "
+            "(`domain.reference_length` / freestream speed)", default_text="required"),
+        Key("temporal_discretization", "string", _U.temporal_discretization, "backward differences of first "
+            "(`bdf1`) or second order (`bdf2`, its first step at first order)", choices=_sorted(TIME_SCHEMES)),
+        Key("max_inner_iters", "integer", _U.max_inner_iters, "most Newton iterations in a physical step"),
+        Key("inner_tol", "number", _U.inner_tol, "orders the residual of a physical step must fall from its "
+            "first value to end the inner iterations"),
+        Key("max_physical_time", "number|null", _U.max_physical_time, "end of the run, convective units"),
+        Key("max_steps", "integer|null", _U.max_steps, "most physical steps; give this, `max_physical_time`, "
+            "or both (the first reached ends the run)"),
+        Key("save_interval", "integer|null", _U.save_interval, "write the fields every this many steps (a "
+            "multiple of `convergence.block_iters`), for ParaView; null: the final state only"),
+    ),
     "convergence": (
-        Key("max_iters", "integer", _N.max_iters, "iteration ceiling"),
-        Key("tol", "number", _N.tol, "residual drop from its running peak"),
-        Key("settle_orders", "number", _N.settle_orders, "least drop of the residual from its peak, orders of "
-            "magnitude, for `forces_tol` to stop a run as settled"),
-        Key("forces_tol", "number|null", _N.forces_tol, "stop once CL, CD and CM each vary by less than "
+        Key("max_iters", "integer", _N.max_iters, "iteration ceiling (steady)"),
+        Key("tol", "number", _N.tol, "residual drop from its running peak (steady)"),
+        Key("settle_orders", "number", _N.settle_orders, "steady: least drop of the residual from its peak, "
+            "orders of magnitude, for `forces_tol` to stop a run as settled"),
+        Key("forces_tol", "number|null", _N.forces_tol, "steady: stop once CL, CD and CM each vary by less than "
             "this over the last quarter of the iterations (at least four blocks there); null: run to `tol` "
             "or `max_iters`"),
         Key("grid_sequencing", "integer", 0, "solve first on this many coarser grids, each the next with "
             "every other node (cell counts, patch and interface limits must stay even), each to settled "
             "forces or `max_iters`, and start the next from it; 0: the grid only"),
         Key("block_iters", "integer", None, "iterations per device call; forces are monitored at this "
-            "interval", default_text="200 explicit, 20 implicit"),
+            "interval. `implicit_unsteady`: physical steps per device call, the interval at which the time "
+            "history is written", default_text="200 explicit, 20 implicit"),
     ),
 }
 

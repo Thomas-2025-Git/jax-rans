@@ -105,6 +105,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 
 | key | type | default | meaning |
 |---|---|---|---|
+| `time_model` | string | `steady` | `steady` marches in pseudo-time to the steady state; `implicit_unsteady` marches in physical time by dual time stepping (section `unsteady`, solver `implicit`; docs/unsteady.md); one of `steady`, `implicit_unsteady` |
 | `solver` | string | `implicit` for a viscous case, `explicit` for an inviscid one | `implicit` (Newton-Krylov) or `explicit` (multistage Runge-Kutta, local time step); one of `explicit`, `implicit` |
 | `rk_scheme` | string | `rk5_jameson` | explicit path; one of `euler`, `rk4_jameson`, `rk5_jameson` |
 | `cfl` | number | `1.5` | explicit path |
@@ -126,13 +127,25 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `krylov_success` | number | `0.5` | linear residual reduction for the CFL to grow |
 | `max_relative_update` | number or null | `null` | bound on a step's relative change of density, pressure and nu~ (0.2 for SA at incidence) |
 
+### `unsteady`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `time_step` | number | required | physical time step, constant, in convective units (`domain.reference_length` / freestream speed) |
+| `temporal_discretization` | string | `bdf1` | backward differences of first (`bdf1`) or second order (`bdf2`, its first step at first order); one of `bdf1`, `bdf2` |
+| `max_inner_iters` | integer | `20` | most Newton iterations in a physical step |
+| `inner_tol` | number | `3.0` | orders the residual of a physical step must fall from its first value to end the inner iterations |
+| `max_physical_time` | number or null | `null` | end of the run, convective units |
+| `max_steps` | integer or null |  | most physical steps; give this, `max_physical_time`, or both (the first reached ends the run) |
+| `save_interval` | integer or null |  | write the fields every this many steps (a multiple of `convergence.block_iters`), for ParaView; null: the final state only |
+
 ### `convergence`
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `max_iters` | integer | `40000` | iteration ceiling |
-| `tol` | number | `1e-12` | residual drop from its running peak |
-| `settle_orders` | number | `2.0` | least drop of the residual from its peak, orders of magnitude, for `forces_tol` to stop a run as settled |
-| `forces_tol` | number or null | `0.0001` | stop once CL, CD and CM each vary by less than this over the last quarter of the iterations (at least four blocks there); null: run to `tol` or `max_iters` |
+| `max_iters` | integer | `40000` | iteration ceiling (steady) |
+| `tol` | number | `1e-12` | residual drop from its running peak (steady) |
+| `settle_orders` | number | `2.0` | steady: least drop of the residual from its peak, orders of magnitude, for `forces_tol` to stop a run as settled |
+| `forces_tol` | number or null | `0.0001` | steady: stop once CL, CD and CM each vary by less than this over the last quarter of the iterations (at least four blocks there); null: run to `tol` or `max_iters` |
 | `grid_sequencing` | integer | `0` | solve first on this many coarser grids, each the next with every other node (cell counts, patch and interface limits must stay even), each to settled forces or `max_iters`, and start the next from it; 0: the grid only |
-| `block_iters` | integer | 200 explicit, 20 implicit | iterations per device call; forces are monitored at this interval |
+| `block_iters` | integer | 200 explicit, 20 implicit | iterations per device call; forces are monitored at this interval. `implicit_unsteady`: physical steps per device call, the interval at which the time history is written |
