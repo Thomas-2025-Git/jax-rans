@@ -30,6 +30,50 @@ each choice, grouped by module.
   an odd-even checkerboard in nu~ and rho within 600 steps, after which every
   step was rejected; bounding the relative change (0.2) cured it.
 
+## solvers/unsteady.py
+
+Measured on the cylinder at Re 100, M 0.2 (`validation/cases/cylinder_re100`),
+on a 96 x 64 O-grid (every other node of the 192 x 128 one), `bdf2`, from a
+developed periodic state, 15 shedding periods at a time step of 0.05, the
+last 10 judged; 16-core CPU.
+
+- **The CFL is kept from one physical step to the next.** Resetting it to
+  `implicit.cfl` at every step, with the same `inner_tol` of 3, took 5.0
+  inner iterations a step instead of 4.0 and gave another flow: St 0.15341,
+  mean CD 1.32349, lift amplitude 0.32393, against 0.15544, 1.33271, 0.34130
+  with the CFL kept, the latter within 0.01 % of a run converged 6 orders a
+  step (0.15546, 1.33275, 0.34134). Both runs report their 3 orders. The
+  likely reason, not isolated: the residual norm is weighted by cell volume,
+  so the large outer cells carry it, and at a low CFL the pseudo-time term
+  still dominates the diagonal of the small wall cells (8 times the physical
+  term there at CFL 10), whose error an iteration then barely reduces. With
+  the CFL kept at its ceiling the iteration is close to Newton's on the
+  step's residual everywhere. The reset variant is not in the code.
+- **`inner_tol` 2 is the default.** Against the run converged 6 orders a
+  step (8.0 inner iterations): 3 orders, 4.0 iterations, St -0.01 %, mean CD
+  -0.003 %, lift amplitude -0.01 %; 2 orders, 3.0 iterations, -0.05 %,
+  -0.008 %, +0.02 %; 1 order, 2.0 iterations, -0.31 %, +0.02 %, +0.78 %. One
+  order keeps St and CD within 0.5 % but moves the lift amplitude by more.
+  `max_inner_iters` 20 is a ceiling, not a setting: the first steps of a run
+  from rest take up to 13, later ones 3; capping at 3 or at 2 gave the same
+  numbers as tolerances of 2 and 1.
+- **The inner iteration needs a round-off floor.** Its reference is the
+  step's first residual, which is round-off already where the flow does not
+  change over a step (a steady state marched in time, a uniform stream): no
+  number of iterations lowers it by orders. The floor is 100 machine
+  epsilons of the size of the terms the residual sums; a steady solution
+  then takes one inner iteration a step and moves by 2e-15 in ten steps.
+- **The time step of the cylinder is set by accuracy on the frequency, and
+  0.1 is enough.** St 0.15501, 0.15544, 0.15556 at steps of 0.1, 0.05, 0.025
+  (64, 129 and 257 steps a period): an observed order of 1.8, and 0.4 % from
+  the limit at 0.1. The grid matters far more: St 0.1553 on 96 x 64, 0.1602 on
+  96 x 128 (radial cells only), 0.1624 on 192 x 128 (the incompressible
+  reference: 0.165). The O-grid stretches to 50 diameters, and the cells that
+  carry the near wake are what the frequency depends on.
+- **The steps of a device call are `convergence.block_iters`, the snapshots a
+  key of their own.** One key for both would delay the history file and the
+  non-finite check to the snapshot interval.
+
 ## solvers/driver.py
 
 - **Force-based stopping is the default** (`convergence.forces_tol` 1e-4,

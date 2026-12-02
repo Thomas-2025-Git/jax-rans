@@ -134,7 +134,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `time_step` | number | required | physical time step, constant, in convective units (`domain.reference_length` / freestream speed) |
 | `temporal_discretization` | string | `bdf1` | backward differences of first (`bdf1`) or second order (`bdf2`, its first step at first order); one of `bdf1`, `bdf2` |
 | `max_inner_iters` | integer | `20` | most Newton iterations in a physical step |
-| `inner_tol` | number | `3.0` | orders the residual of a physical step must fall from its first value to end the inner iterations |
+| `inner_tol` | number | `2.0` | orders the residual of a physical step must fall from its first value to end the inner iterations |
 | `max_physical_time` | number or null | `null` | end of the run, convective units |
 | `max_steps` | integer or null |  | most physical steps; give this, `max_physical_time`, or both (the first reached ends the run) |
 | `save_interval` | integer or null |  | write the fields every this many steps (a multiple of `convergence.block_iters`), for ParaView; null: the final state only |

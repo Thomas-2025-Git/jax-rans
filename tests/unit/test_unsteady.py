@@ -120,3 +120,34 @@ def test_the_step_refuses_a_non_positive_time_step(setup) -> None:
     newton = implicit.make_newton_step(operator, ImplicitConfig(), first_order)
     with pytest.raises(ValueError, match="time step"):
         unsteady.make_physical_step(newton, operator, "bdf1", 0.0, 5, 3.0)
+
+
+def test_the_turbulence_row_takes_the_shift_and_a_rans_step_runs() -> None:
+    """SA: the model's row has its own chains; the shift must reach their
+    diagonal too (a huge one leaves ``r / shift`` on every row), and a
+    physical step of the whole system must be accepted."""
+    from tests.karman_trefftz import TMR, make_o_grid
+
+    grid = make_o_grid(32, 44, 4e-4, section=TMR)
+    atlas = atlas_of(grid, 2, True)
+    flow = FlowConditions(mach=0.15, alpha_deg=2.0, reynolds=6.0e6, turbulence="sa_noft2")
+    numerics = NumericsConfig(limiter="none")
+    operator = make_residual(atlas, flow, numerics)
+    U = operator.initial_state()
+    assert U.shape[0] == 5
+    shift = jnp.where(atlas.interior, 1e14 * (1.0 + operator.grid.volume), 0.0)
+    r = jnp.asarray(np.random.default_rng(5).normal(size=U.shape))
+    prepare = pre.get_preconditioner("line_j")(atlas, flow.gamma, operator.viscosity, operator.model, operator.distance)
+    z = prepare(U, operator.wave_speeds(U), jnp.asarray(5.0), shift)(r)
+    inside = np.asarray(atlas.interior)
+    got, expected = np.asarray(z)[:, inside], np.asarray(r / jnp.where(atlas.interior, shift, 1.0)[None])[:, inside]
+    assert np.abs(got - expected).max(axis=1) == pytest.approx(0.0, abs=1e-6 * np.abs(expected).max())
+
+    config = ImplicitConfig(max_relative_update=0.2)
+    newton = implicit.make_newton_step(operator, config, make_residual(atlas, flow, numerics, first_order=True))
+    step = jax.jit(unsteady.make_physical_step(newton, operator, "bdf2", 0.02, max_inner_iters=8, inner_tol=2.0))
+    state = unsteady.initial_state(implicit.initial_state(operator, config))
+    for _ in range(3):
+        state, outputs = step(state)
+        assert float(outputs["orders"]) > 0.5 and bool(jnp.all(jnp.isfinite(state.newton.U)))
+    assert float(jnp.max(jnp.abs(state.newton.U - state.U_prev))) > 0.0

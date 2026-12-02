@@ -231,7 +231,7 @@ class UnsteadyConfig:
     time_step: float
     temporal_discretization: str = "bdf1"
     max_inner_iters: int = 20
-    inner_tol: float = 3.0
+    inner_tol: float = 2.0
     max_physical_time: float | None = None
     max_steps: int | None = None
     save_interval: int | None = None
