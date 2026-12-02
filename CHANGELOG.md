@@ -45,6 +45,25 @@ Breaking: the output files, the command line and the temperature keys changed.
 - Plotting moved out of the library to `scripts/plotting.py`.
 - Docs reorganized: setting up a case, running cases, outputs, boundary
   conditions, good practice.
+- **Unsteady flow, implicit in time** (contributed by T. Zeinaty; `time_integration.time_model`:
+  `implicit_unsteady`, section `unsteady`; `jaxrans.run_unsteady(case)`;
+  docs/unsteady.md): dual time stepping, each physical step a first- or
+  second-order backward difference (`temporal_discretization`: `bdf1`,
+  `bdf2`) solved by the Newton-Krylov iteration of the steady path, on a
+  static grid at a constant `time_step` (convective units, reference length
+  over freestream speed). `jaxrans run` marches such a case and writes as it goes: `history.csv`, a
+  row per physical step (time, inner iterations, CL, CD, CM), and every
+  `save_interval` steps the fields as `volume_t<step>.cgns`, a time series
+  in ParaView; at the end the files of a steady result, so `--restart`
+  continues from it (first step at first order) and Ctrl-C still writes
+  it. Euler, laminar and SA; one device. Verified:
+  observed order in time 0.94 to 0.98 (`bdf1`) and 1.97 to 2.06 (`bdf2`) on a
+  smooth transient; a steady solution marched in time moves by less than
+  1e-10. New validation case `cylinder_re100` (vortex shedding at Re 100,
+  M 0.2, generated O-grid, no downloaded data): on 192x128 cells St 0.1624,
+  mean CD 1.349 and lift amplitude 0.330, against the incompressible 0.165,
+  1.33 and 0.33 of Park, Kwon and Choi (1998), within 1.6 %, 1.4 % and 0.1 %.
+  Steady results unchanged bitwise.
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two

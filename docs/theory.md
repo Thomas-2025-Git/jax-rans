@@ -55,6 +55,24 @@ Both paths drive the same residual through the same on-device loop, so they
 share their converged solutions. A polar maps the step over the freestream
 and runs every angle at once, split over GPUs.
 
+## Marching in physical time
+
+A time-accurate run ([Unsteady flow](unsteady.md)) replaces the time
+derivative of each cell average by a backward difference at a constant step
+`Δt`, and solves every physical step implicitly:
+
+`R*(U) = R(U) + V/Δt (a0 U + a1 Uⁿ + a2 Uⁿ⁻¹) = 0`
+
+with `(a0, a1, a2) = (1, -1, 0)` at first order (`bdf1`) and `(3/2, -2, 1/2)`
+at second order (`bdf2`). `R*` is driven to zero in pseudo-time, as a steady
+residual would be: dual time stepping (Jameson, AIAA Paper 91-1596 (1991)).
+The pseudo-time iteration is the implicit path above applied to `R*`; the
+term `a0 V/Δt` joins the diagonal of its operator and of its preconditioner,
+so the linear systems of a physical step are better conditioned than the
+steady ones. Each physical step starts from `Uⁿ` and iterates until the
+norm of `R*` has fallen by `inner_tol` orders, or reached round-off. A
+`bdf2` run takes its first step with `bdf1`.
+
 ## Derivatives
 
 At a converged state `R(U*(p), p) = 0` for every freestream `p` (angle of

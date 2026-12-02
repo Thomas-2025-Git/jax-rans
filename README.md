@@ -68,6 +68,9 @@ How to rerun them, with their sources: [validation/](validation/README.md).
   preconditioning, or explicit Runge-Kutta; grid sequencing; polars and Mach
   sweeps batched on the GPU, each point continued from the last
   ([sweeps](docs/guide.md#sweeps-polars-and-mach-sweeps)); one large case split over several GPUs.
+- **Unsteady flow**: implicit in time by dual time stepping, first- or
+  second-order backward differences, with force histories and field snapshots
+  ([how](docs/unsteady.md)).
 - **Derivatives**: dCL, dCD and dCM with respect to the angle of attack and
   the Mach number, exact for the discrete solution, one linear solve each
   ([how](docs/gradients.md)).Still quite experimental for general inputs.

@@ -6,7 +6,7 @@ Each layer only imports from the layers below it.
 
 ```
 cli.py        the jaxrans command: mesh, run, sweep
-simulation.py load a case, build the operator, iterate, write the result
+simulation.py load a case, build the operator, iterate (to steady state or in time), write the result
 sweep.py      chains of angles and Mach numbers, each point continued from the last, in one batch
 derivatives.py  sensitivity: derivatives of the forces in the angle of attack and Mach number
 case/         schema (every key, declared once), loader, domain (where the grid comes from),
@@ -15,8 +15,10 @@ io/           CGNS and Tecplot writers, the result directory (write and read), t
               monitor (console lines, history.csv), provenance
 post/         forces: Cp, Cf, CL, CD, CM, per body (2D and 3D); fields written with a result
 solvers/      explicit (Runge-Kutta), implicit (Newton-Krylov), krylov (GMRES),
-              preconditioners (line-implicit), driver (the iteration loop, batches, GPUs),
-              sensitivity (tangent derivatives of a converged solution)
+              preconditioners (line-implicit), driver (the iteration loop, batches, GPUs;
+              the march in time), unsteady (dual time stepping: the backward
+              differences and the physical step), sensitivity (tangent derivatives
+              of a converged solution)
 numerics/     residual, reconstruction, limiters, Riemann solvers, gradients,
               boundary conditions, SA source terms
 physics/      Euler, Navier-Stokes and SA pointwise functions
@@ -56,6 +58,7 @@ the registry, and if it needs a new case key, add one line to
 | limiters, `numerics/limiters.py` | `minmod` (default), `van_albada`, `none` |
 | Runge-Kutta schemes, `solvers/explicit.py` | `euler`, `rk4_jameson`, `rk5_jameson` (default) |
 | preconditioners, `solvers/preconditioners.py` | `line_j` (default), `none` |
+| time schemes, `solvers/unsteady.py` | `bdf1` (default), `bdf2` |
 | grid sources, `case/domain.py` | `o_grid`, `c_grid`, `file` |
 | boundary conditions, `numerics/boundary.py` | `slip_wall`, `no_slip_wall`, `symmetry`, `far_field`, `inflow_total`, `outflow_static` |
 | far-field models, `numerics/boundary.py` | `freestream` (default), `point_vortex` |
@@ -73,10 +76,11 @@ JAX_PLATFORMS=cpu python -m pytest tests -q -m slow         # manufactured solut
 
 - `tests/unit/`: each piece on its own (fluxes, limiters, boundary
   conditions, grid generation and readers, viscous terms, SA terms, GMRES,
-  preconditioners, the driver, the schema).
+  preconditioners, the driver, the schema, the time schemes and a short
+  time-accurate run).
 - `tests/verification/`: metric identities, freestream preservation, the
   implicit path, the Navier-Stokes manufactured solution, batched sweeps
-  against single runs.
+  against single runs, the order in time of the backward differences.
 - `tests/validation/`: the validation scripts.
 
 Tests that need downloaded grids skip when `data/grids` is missing.

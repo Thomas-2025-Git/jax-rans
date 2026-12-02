@@ -20,6 +20,7 @@ nav:
   - Running cases: guide.md
   - Outputs: outputs.md
   - Good practice: good-practice.md
+  - Unsteady flow: unsteady.md
   - Geometry and grids:
       - Your own airfoil: own-airfoil.md
       - Multi-element airfoil: multi-element.md
