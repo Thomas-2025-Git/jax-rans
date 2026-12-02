@@ -8,8 +8,10 @@ case is two JSON files.
 Try a quickstart notebook simulating transonic airfoil and its derivatives in the browser:
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/giovannicatalani/jax-rans/blob/main/notebooks/quickstart.ipynb)
 
+Python 3.11 or newer; jax-rans is installed from GitHub:
+
 ```bash
-pip install jax-rans[plot,cgns]
+pip install "jax-rans[plot,cgns] @ git+https://github.com/giovannicatalani/jax-rans"
 jaxrans my_case --check     # build and draw the grid
 jaxrans my_case             # solve
 python -m jaxrans.polar my_case --alpha -2 10 1

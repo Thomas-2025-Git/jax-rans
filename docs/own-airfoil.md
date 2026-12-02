@@ -112,7 +112,7 @@ jaxrans my_airfoil --check
 ```
 
 This builds the grid, prints the quality report and the patches, and
-writes `results/clarky_sa/grid.png`. It does not solve anything. For the
+writes `my_airfoil/results/clarky_sa/grid.png`. It does not solve anything. For the
 Clark Y:
 
 ```

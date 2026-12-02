@@ -19,11 +19,18 @@ precision on GPUs (one or several), with exact derivatives of the converged forc
 
 ## Quickstart
 
+Python 3.11 or newer. The examples are in the repository, so clone it:
+
 ```bash
-pip install "jax-rans[plot] @ git+https://github.com/giovannicatalani/jax-rans"
-jaxrans examples/naca0012_euler            # solve; results/naca0012_euler/
-python -m jaxrans.plot results/naca0012_euler
+git clone https://github.com/giovannicatalani/jax-rans
+cd jax-rans
+pip install -e ".[plot]"
+jaxrans examples/naca0012_euler            # solve; examples/naca0012_euler/results/naca0012_euler/
+python -m jaxrans.plot examples/naca0012_euler/results/naca0012_euler
 ```
+
+Results go to `results/` inside the case directory. To install without the
+examples: `pip install "jax-rans[plot] @ git+https://github.com/giovannicatalani/jax-rans"`.
 
 For a GPU, install JAX with CUDA first
 ([instructions](https://docs.jax.dev/en/latest/installation.html);

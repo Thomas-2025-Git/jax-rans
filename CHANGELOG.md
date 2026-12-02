@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Install instructions corrected (contributed by Thomas Zeinaty): Python 3.11 or
+  newer is stated, the README Quickstart clones the repository for its examples,
+  result paths are given inside the case directory, and `docs/index.md` installs
+  from GitHub (jax-rans is not on PyPI).
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two
