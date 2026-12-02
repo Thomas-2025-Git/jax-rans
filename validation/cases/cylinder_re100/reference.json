@@ -1,0 +1,45 @@
+{
+    "suite": "unsteady",
+    "order": 1,
+    "notes": "The time-accurate path on the classic periodic flow: the shedding frequency tests the time integration, the mean drag and the lift amplitude the wall loads of an unsteady viscous flow.",
+    "levels": [
+        {
+            "cells_airfoil": 96,
+            "cells_normal": 64,
+            "wall_spacing": 0.01,
+            "leading_edge_spacing": 0.032725,
+            "trailing_edge_spacing": 0.032725
+        },
+        {
+            "cells_airfoil": 192,
+            "cells_normal": 128,
+            "wall_spacing": 0.005,
+            "leading_edge_spacing": 0.016362,
+            "trailing_edge_spacing": 0.016362
+        }
+    ],
+    "perturbation": {
+        "amplitude": 0.2,
+        "centre": [
+            1.5,
+            0.0
+        ],
+        "radius": 1.0
+    },
+    "reference": {
+        "cl": null,
+        "cd": 1.33,
+        "cd_tol": 0.03,
+        "strouhal": 0.165,
+        "strouhal_tol": 0.02,
+        "cl_amplitude": 0.33,
+        "cl_amplitude_tol": 0.05,
+        "periods": 10,
+        "isolates": "dual time stepping (BDF2) on laminar vortex shedding: St, mean CD, lift amplitude",
+        "sources": [
+            "Park, Kwon and Choi, KSME Int. J. 12 (1998) 1200-1205, doi 10.1007/BF02942594",
+            "validation/references/cylinder_re100/README.md"
+        ],
+        "notes": "Incompressible values, as tabulated by later papers (the README of the references says which). Measured at M 0.2, bdf2, time step 0.05, from the perturbed freestream to t = 130, last 10 periods: 192x128, St 0.1624 (-1.6 %), mean CD 1.3491 (+1.4 %), lift amplitude 0.3303 (+0.1 %); 96x64, St 0.1553 (-5.9 %), 1.3318, 0.3415: the coarse level fails on St, as it should. The Strouhal number is set by the radial resolution of the near wake (96x128 gives 0.1602), not by the time step (0.4 % between steps of 0.1 and 0.025). Compressibility raises the pressure loads by about 2 % at M 0.2, which is the excess in CD."
+    }
+}

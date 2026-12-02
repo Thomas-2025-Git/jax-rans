@@ -1,6 +1,6 @@
 # Validation
 
-Six cases against published data. The solver in `src/jaxrans` knows nothing
+Seven cases against published data. The solver in `src/jaxrans` knows nothing
 about them: each is an ordinary case directory, plus the reference it is judged
 against.
 
@@ -12,6 +12,7 @@ against.
 | `jaxa_30p30n_a5p5`: 30P30N, SA, 5.5 deg, 261k cells (JAXA) | JAXA's RANS: CL 2.877 | CL 2.8756 |
 | `gen_30p30n_a5p5`: the same on the generated grid, 165k cells | JAXA's RANS: CL 2.877 | CL 2.846 |
 | `tmr_onera_m6_sa_2308`: ONERA M6, SA, 1.08M cells (NASA TMR) | CFL3D, same grid | CL +0.19%, CD -1.74% |
+| `cylinder_re100`: cylinder, laminar, Re 100, M 0.2, vortex shedding, 192x128 (generated) | Park et al., incompressible: St 0.165, CD 1.33, CL' 0.33 | St 0.1624, CD 1.349, CL' 0.330 |
 
 Wall pressure against the references:
 
@@ -25,7 +26,7 @@ Most cases read third-party grids: `data/grids/README.md` says where to get each
 ```bash
 jaxrans validation/cases/nparc_rae2822_case6                 # just the run
 python validation/validate.py nparc_rae2822_case6            # the run, judged against its reference
-python validation/validate.py --suite rans                   # rans, transonic, high_lift or wing
+python validation/validate.py --suite rans                   # rans, transonic, high_lift, wing or unsteady
 python validation/validate.py tmr_naca0012_sa_a10 --levels 449-129,897-257   # chosen grid levels
 ```
 
@@ -53,6 +54,15 @@ of settings.
 | `levels` | grid levels, coarsest first: each a set of `domain` keys merged into `case.json` |
 | `reference` | sourced CL / CD, optional Cf at one station, spread between sources, tolerances, `isolates`, `sources`, `notes` |
 | `settled_cl_spread` | largest CL range over the last quarter of blocks that counts as settled |
+| `perturbation` | time-accurate cases: `amplitude` (a fraction of the freestream speed), `centre` and `radius` of a bump of cross-stream velocity put on the freestream start, so that shedding starts at once and the same way every run |
+
+A time-accurate case (`time_integration.time_model`: `implicit_unsteady`) is
+judged on its periodic state, over the last `periods` (default 10) shedding
+periods between upward crossings of the mean lift: `reference.strouhal`, the
+mean drag `cd` and `cl_amplitude` (half the peak-to-peak lift), each with its
+tolerance (`strouhal_tol`, `cd_tol`, `cl_amplitude_tol`). It fails too if those
+periods still differ by more than 1 % among themselves. `cylinder_re100` needs
+no downloaded grid.
 
 `references/<source>/` holds the published data, each with a README naming its
 source.

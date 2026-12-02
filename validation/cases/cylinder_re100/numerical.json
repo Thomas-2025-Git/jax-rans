@@ -1,0 +1,19 @@
+{
+    "convective_fluxes": {
+        "riemann_solver": "hllc",
+        "limiter": "none",
+        "notes": "Subsonic and smooth: no limiter."
+    },
+    "time_integration": {
+        "time_model": "implicit_unsteady",
+        "solver": "implicit"
+    },
+    "unsteady": {
+        "time_step": 0.05,
+        "temporal_discretization": "bdf2",
+        "max_physical_time": 130.0
+    },
+    "convergence": {
+        "block_iters": 50
+    }
+}

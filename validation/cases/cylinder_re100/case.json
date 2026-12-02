@@ -1,0 +1,40 @@
+{
+    "general": {
+        "case_name": "cylinder_re100",
+        "description": "Laminar vortex shedding behind a circular cylinder: M 0.2, Re 100",
+        "save_path": "results"
+    },
+    "domain": {
+        "grid": "o_grid",
+        "airfoil": "cylinder.dat",
+        "cells_airfoil": 192,
+        "cells_normal": 128,
+        "wall_spacing": 0.005,
+        "far_field": 50.0,
+        "leading_edge_spacing": 0.016362,
+        "trailing_edge_spacing": 0.016362,
+        "moment_centre": [
+            0.5,
+            0.0,
+            0.0
+        ],
+        "notes": "An O-grid round a circle of diameter 1 (the reference length), centre (0.5, 0), given as a coordinate file. The surface spacings equal pi / cells_airfoil, so the wall cells are uniform round the circle (reference.json's levels set them with the cell count). Far field at 50 diameters."
+    },
+    "boundary_conditions": {
+        "wall": {
+            "type": "no_slip_wall"
+        },
+        "farfield": {
+            "type": "far_field"
+        }
+    },
+    "freestream": {
+        "mach": 0.2,
+        "alpha_deg": 0.0,
+        "reynolds": 100.0
+    },
+    "material_properties": {
+        "dynamic_viscosity": "constant",
+        "prandtl_number": 0.72
+    }
+}

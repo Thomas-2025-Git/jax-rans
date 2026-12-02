@@ -11,6 +11,14 @@ by the solver as any other) plus a ``reference.json``, read only here:
                           the spread between sources, tolerances, citations
     settled_cl_spread     largest CL range over the last quarter of blocks
                           that counts as settled
+    perturbation          time-accurate cases: a bump of cross-stream velocity
+                          put on the freestream start (amplitude, a fraction
+                          of the freestream speed; centre; radius), so vortex
+                          shedding starts at once and the same way every run
+
+A time-accurate case (``time_integration.time_model``: ``implicit_unsteady``)
+is judged on its periodic state: the Strouhal number, the mean drag and the
+amplitude of the lift over the last ``periods`` shedding periods.
 
 Examples:
     python validation/validate.py --suite rans
@@ -35,8 +43,9 @@ HERE = Path(__file__).resolve().parent
 CASES = HERE / "cases"
 sys.path.insert(0, str(HERE.parent / "src"))
 
-from jaxrans import CaseError, Result, load_case, run  # noqa: E402
+from jaxrans import CaseError, Result, UnsteadyResult, load_case, run, run_unsteady  # noqa: E402
 from jaxrans.mesh.block import validate_metrics  # noqa: E402
+from jaxrans.numerics.residual import make_residual  # noqa: E402
 
 
 # --- reference.json -------------------------------------------------------------
@@ -46,7 +55,10 @@ from jaxrans.mesh.block import validate_metrics  # noqa: E402
 class Reference:
     """Sourced values and the criteria a run is judged by. Tolerances are
     relative to a non-zero reference and absolute for a zero one; ``cl: null``
-    means none is quoted (the flat plate)."""
+    means none is quoted (the flat plate). A time-accurate case: ``cd`` is the
+    mean drag, ``strouhal`` (per reference length and freestream speed) and
+    ``cl_amplitude`` (half the peak-to-peak lift) are judged too, all over
+    the last ``periods`` shedding periods."""
 
     cl: float | None
     cd: float
@@ -57,6 +69,11 @@ class Reference:
     cf_x: float | None = None
     cf: float | None = None
     cf_tol: float = 0.01
+    strouhal: float | None = None
+    strouhal_tol: float = 0.02
+    cl_amplitude: float | None = None
+    cl_amplitude_tol: float = 0.05
+    periods: int = 10
     isolates: str = ""
     sources: tuple[str, ...] = ()
     notes: str = ""
@@ -72,6 +89,7 @@ class Validation:
     reference: Reference | None
     settled_cl_spread: float = 1e-4
     notes: str = ""
+    perturbation: dict | None = None
 
 
 def load_validation(name: str) -> Validation:
@@ -90,7 +108,7 @@ def load_validation(name: str) -> Validation:
     return Validation(name=directory.name, directory=directory, suite=doc["suite"],
                       order=int(doc["order"]), levels=tuple(doc["levels"]), reference=ref,
                       settled_cl_spread=float(doc.get("settled_cl_spread", 1e-4)),
-                      notes=doc.get("notes", ""))
+                      notes=doc.get("notes", ""), perturbation=doc.get("perturbation"))
 
 
 def suite(name: str) -> list[Validation]:
@@ -179,6 +197,98 @@ def cf_at(result: Result, x_station: float | None) -> float:
     return float("nan")
 
 
+# --- Periodic states --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Shedding:
+    """A periodic lift and drag over ``periods`` whole periods: ``strouhal``
+    (the frequency, in the inverse of the time's unit), the means, the
+    amplitudes (half the peak-to-peak range), and ``period_spread``, the
+    range of the individual periods over their mean (small once periodic)."""
+
+    strouhal: float
+    cd: float
+    cl_amplitude: float
+    cl_mean: float
+    cd_amplitude: float
+    period_spread: float
+    periods: int
+
+
+def shedding(time: np.ndarray, cl: np.ndarray, cd: np.ndarray, periods: int = 10) -> Shedding | None:
+    """The last ``periods`` whole periods of ``cl``, between upward crossings
+    of its mean (interpolated linearly between samples); ``None`` if the
+    history holds fewer. The mean is that over the whole periods themselves,
+    found by repeating the search from the mean of the second half."""
+    time, cl, cd = (np.asarray(a, dtype=float) for a in (time, cl, cd))
+    mean = cl[len(cl) // 2:].mean()
+    for _ in range(3):
+        s = cl - mean
+        k = np.flatnonzero((s[:-1] < 0.0) & (s[1:] >= 0.0))
+        if len(k) < periods + 1:
+            return None
+        crossings = (time[k] - s[k] * (time[k + 1] - time[k]) / (s[k + 1] - s[k]))[-(periods + 1):]
+        window = slice(k[-(periods + 1)] + 1, k[-1] + 1)
+        mean = cl[window].mean()
+    each = np.diff(crossings)
+    return Shedding(strouhal=float(periods / (crossings[-1] - crossings[0])), cd=float(cd[window].mean()),
+                    cl_amplitude=float(0.5 * np.ptp(cl[window])), cl_mean=float(mean),
+                    cd_amplitude=float(0.5 * np.ptp(cd[window])),
+                    period_spread=float(np.ptp(each) / each.mean()), periods=periods)
+
+
+PERIODIC_SPREAD = 0.01
+"""Largest range of the last periods, over their mean, that counts as periodic."""
+
+
+def unsteady_failures(result: UnsteadyResult, found: Shedding | None, ref: Reference) -> list[str]:
+    if result.march.reason == "non_finite":
+        return ["non-finite state"]
+    if found is None:
+        return [f"fewer than {ref.periods} shedding periods in the run"]
+    out = []
+    if found.period_spread > PERIODIC_SPREAD:
+        out.append(f"not periodic yet: the last {ref.periods} periods range over {100 * found.period_spread:.2f}% "
+                   f"of their mean (periodic means < {100 * PERIODIC_SPREAD:.0f}%)")
+    for label, value, reference, tol in (("St", found.strouhal, ref.strouhal, ref.strouhal_tol),
+                                         ("mean CD", found.cd, ref.cd, ref.cd_tol),
+                                         ("CL amplitude", found.cl_amplitude, ref.cl_amplitude, ref.cl_amplitude_tol)):
+        if reference is not None and abs(value / reference - 1.0) > tol:
+            out.append(f"{label} {value:.4f} vs {reference:.4f} ({100 * (value / reference - 1.0):+.2f}%, "
+                       f"allowed {100 * tol:.0f}%)")
+    return out
+
+
+def perturbed_start(case, grid, perturbation: dict | None):
+    """The freestream with a Gaussian bump of cross-stream momentum on it:
+    ``amplitude`` times the freestream speed at ``centre``, ``radius`` wide.
+    It breaks the symmetry a bluff body's wake would otherwise keep until
+    round-off does. ``None`` without a perturbation (the freestream start)."""
+    if not perturbation:
+        return None
+    operator = make_residual(grid, case.flow, case.numerics)
+    U = operator.initial_state(case.numerics.dtype)
+    x, y = (np.asarray(c) for c in operator.grid.centres[:2])
+    (x0, y0), radius = perturbation["centre"], perturbation["radius"]
+    bump = perturbation["amplitude"] * case.flow.mach * np.exp(-((x - x0) ** 2 + (y - y0) ** 2) / radius ** 2)
+    return U.at[grid.dim].add(np.asarray(U[0]) * bump)             # the last in-plane momentum
+
+
+def validate_unsteady(v: Validation, case, grid, size: int, args) -> tuple[UnsteadyResult, list[str]]:
+    ref = v.reference
+    result = run_unsteady(case, grid, initial=perturbed_start(case, grid, v.perturbation),
+                          directory=Path(args.out) / f"{v.name}_n{size}")
+    found = shedding(result.time, result.cl, result.cd, ref.periods if ref else 10)
+    failures = unsteady_failures(result, found, ref) if ref else []
+    values = (f"St {found.strouhal:.4f}  mean CD {found.cd:.4f}  CL amplitude {found.cl_amplitude:.4f}  "
+              f"(CD amplitude {found.cd_amplitude:.4f}, periods within {100 * found.period_spread:.2f}%)"
+              if found else "no periodic state")
+    print(f"  {'ok' if not failures else 'XX'} {size:4d}  {values}  {result.steps} steps, "
+          f"{result.inner_iters.mean():.1f} inner  {result.seconds:.0f}s", flush=True)
+    return result, failures
+
+
 @dataclass(frozen=True)
 class RichardsonFit:
     """Observed order from three levels refined by ``r``: ``p = log(d1/d2) / log r``,
@@ -206,6 +316,7 @@ def validate(v: Validation, levels: list[dict], args) -> bool | None:
     ref = v.reference
     print(f"\n{'=' * 78}\n{v.name} ({v.suite} {v.order})" + (f" -- {ref.isolates}" if ref and ref.isolates else ""))
     judged: list[Judged] = []
+    unsteady_verdict: list[str] | None = None
     for level in levels:
         case = load_case(v.directory, level_overrides(level) + tuple(args.overrides))
         grid = case.grid()
@@ -213,6 +324,9 @@ def validate(v: Validation, levels: list[dict], args) -> bool | None:
         size = grid.mesh[0].ni if len(grid.mesh) == 1 else grid.cells      # the level's label
         print(f"  grid {case.grid_spec.describe()}: {grid.cells} cells, metrics {'ok' if ok else 'FAILED'}")
         if args.grids_only or not ok:
+            continue
+        if case.unsteady is not None:
+            _, unsteady_verdict = validate_unsteady(v, case, grid, size, args)
             continue
         result = run(case, grid)
         j = Judged(result, ref, v.settled_cl_spread, cf_at(result, ref and ref.cf_x))
@@ -231,6 +345,9 @@ def validate(v: Validation, levels: list[dict], args) -> bool | None:
             fit = richardson(tuple(values[-3:]))
             print(f"  {label}: " + (f"order {fit.order:.2f}, extrapolated {fit.extrapolated:+.6f}"
                                     if fit.monotone else "differences change sign: no asymptotic range"))
+    if unsteady_verdict is not None and ref is not None:
+        print(f"  {'PASS' if not unsteady_verdict else 'FAIL'}: {v.name}" + "".join(f"\n    - {x}" for x in unsteady_verdict))
+        return not unsteady_verdict
     if args.grids_only or ref is None or not judged:
         return None
     failures = judged[-1].failures()
@@ -241,7 +358,7 @@ def validate(v: Validation, levels: list[dict], args) -> bool | None:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("cases", nargs="*", help=f"names under {CASES.relative_to(HERE.parent)} or paths")
-    p.add_argument("--suite", help="ladder | laminar | topology | rans | transonic | generated")
+    p.add_argument("--suite", help="rans | transonic | high_lift | wing | unsteady")
     p.add_argument("--levels", help="comma-separated indices or unique parts of a level (e.g. 449-129)")
     p.add_argument("--set", dest="overrides", action="append", default=[], metavar="FILE.SECTION.KEY=VALUE")
     p.add_argument("--grids-only", action="store_true")
