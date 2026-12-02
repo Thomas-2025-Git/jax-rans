@@ -6,8 +6,8 @@ grids the library generates (`o_grid`, `c_grid`) are never stored.
 
 | files | source | used by |
 |---|---|---|
-| `n0012_113-33` ... `n0012_1793-513` (`.p2dfmt[.gz]`, `.nmf`, CGNS) | NASA TMR NACA 0012 grids, family I: <https://tmbwg.github.io/turbmodels/naca0012_grids.html> | `tmr_naca0012_sa_a10` |
-| `flatplate_clust2_*levelsdown_*.p2dfmt` (35x25, 69x49, 137x97) | NASA TMR 2DZP flat plate: <https://tmbwg.github.io/turbmodels/flatplate_grids.html> (finer levels: the zip there) | `tmr_flatplate_sa` |
+| `n0012_113-33` ... `n0012_1793-513` (`.p2dfmt[.gz]`, `.nmf`, CGNS) | NASA TMR NACA 0012 grids, family I: <https://tmbwg.github.io/turbmodels/naca0012_grids.html> | `tmr_naca0012_sa_a10`, `tmr_naca0012_sst_a10` |
+| `flatplate_clust2_*levelsdown_*.p2dfmt` (35x25, 69x49, 137x97) | NASA TMR 2DZP flat plate: <https://tmbwg.github.io/turbmodels/flatplate_grids.html> (finer levels: the zip there) | `tmr_flatplate_sa`, `tmr_flatplate_sst` |
 | `rae2822_nparc.x.fmt` (369x65 C-grid) | NASA NPARC archive, RAE 2822 study 1: <https://www.grc.nasa.gov/www/wind/valid/raetaf/raetaf01/raetaf01.html> (`raetaf.x.fmt`) | `nparc_rae2822_case6` |
 | `2Ddomain_L{1..5}_*_r1.p3d` (30P30N, 117 blocks, 64k-1.04M cells) | JAXA APC-V, 2D section grids: <https://cfdws.chofu.jaxa.jp/apc/apc5/external/2D_domain.tar.gz> (`2D_domain/plot3d/`) | `jaxa_30p30n_*` |
 | `onera_m6/om6_strct_{4x11x6 .. 64x176x96}.ufmt` (ONERA M6, one 3D block, 264-1.08M cells) | generated with NASA TMR's program, see below | `tmr_onera_m6_sa_2308` |

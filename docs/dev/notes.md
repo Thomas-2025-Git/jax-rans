@@ -102,6 +102,85 @@ each choice, grouped by module.
   (`io.results.read_state(..., model)`): a result of another model is
   refused by name instead of being read into the wrong rows.
 
+## physics/sst.py (Menter's k-omega SST)
+
+- **Three versions, named as TMR names them, because TMR's reference results
+  are not for the 2003 model.** `sst` is SST-2003m (Menter, Kuntz and
+  Langtry, Turb. Heat Mass Transfer 4 (2003)); CFL3D's flat-plate results on
+  TMR are SST-Vm (the 1994 model, vorticity production: no `ikoprod` in its
+  input) and its NACA 0012 results SSTm (`ikoprod 1`, strain production)
+  (Menter, AIAA J. 32 (1994)). `sst_1994_v` and `sst_1994` exist so each
+  validation case runs the model its reference ran. They share one class and
+  differ by a `SSTVariant` of six entries.
+- **The `2/3 rho k` term is left out, and production is `mu_t S^2`** (the "m"
+  of TMR's names), as in CFL3D's results. `k` is not in the total energy.
+- **`omega` itself is transported, not `log omega`.** With the positivity
+  guard of the implicit step (above) the runs below converge; `log omega` was
+  not tried. What failed before the guard is recorded with it.
+- **Wall: `omega = 60 nu / (beta_1 d_1^2)` on the face, `d_1` the first cell
+  centre's wall distance**, through the ghost `2 omega_wall - omega_1`; `k`
+  odd. The face value is what the diffusion flux and the face eddy viscosity
+  see; the second ghost layer is not read by the turbulence rows. Measured
+  sensitivity on the TMR plate, 69x49, SST-Vm: with `2 d_1` in the formula
+  (the cell's height, `omega_wall` four times smaller) Cf at 0.97 rises
+  1.8 % (0.0026071 to 0.0026534) and CD 1.9 %; with `d_1 / 2`, Cf falls
+  1.4 % and CD 1.4 %.
+- **Rows scaled by their far-field values**: `k / k_inf` and
+  `omega / omega_inf` are 1 in the far field, up to 1e6 (`k`, a stagnation
+  region) and 1e5 (`omega`, a wall) inside. Far field: TMR's `k = 9e-9
+  a_inf^2`, `omega = 1e-6 rho a_inf^2 / mu` by default.
+- **Evaluated at faces from face quantities.** `F1`, `F2` and the limiter at
+  a face use the face-averaged state, the diamond gradients the viscous flux
+  already has, and the mean of the two cells' wall distances, so the
+  wall-distance canvas now carries ghosts (partner cells across interfaces
+  and wake cuts).
+- **The exact Jacobian for SST on the flat plate.** TMR plate, 137x97,
+  SST-Vm: with the first-order Jacobian (defect correction) the run reaches
+  CFL 1000 in 80 steps and then cycles, the residual between 1e-5 and 5e-5
+  for 500 steps (stopped as stalled); capped at CFL 100 it converges, CD
+  0.0028324 and still falling after 2400 steps; with the exact Jacobian the
+  forces settle to 1e-7 in 680 steps (CD 0.0028253). The coarser plates and
+  the NACA 0012 converge with defect correction.
+- **Flat plate against CFL3D, grid by grid** (SST-Vm, CD / Cf at 0.97):
+  35x25 0.002657 / 0.0024981 (CFL3D 0.002706 / 0.0025518: -1.8 %, -2.1 %);
+  69x49 0.002773 / 0.0026071 (0.002785 / 0.0026262: -0.44 %, -0.73 %);
+  137x97 0.002825 / 0.0026585 (0.002826 / 0.0026648: -0.02 %, -0.23 %).
+  FUN3D is 1.9 % below CFL3D in CD on that last grid.
+- **NACA 0012 at 10 deg against CFL3D** (SSTm, point-vortex far field;
+  TMR gives CFL3D's result on 897x257 only, CL 1.0778, CD 0.012362): 225x65
+  CL 1.07608, CD 0.014010 (-0.16 %, +13.3 %); 449x129 CL 1.07897, CD
+  0.012523 (+0.11 %, +1.3 %; 2280 steps, 5.8 orders). FUN3D and NTS on
+  897x257 are within 0.6 % in CL and 1.4 % in CD of CFL3D.
+- **SST-2003m against the 1994 versions, same grids.** Plate, 137x97: CD
+  0.0028087, Cf(0.97) 0.0026482, 0.6 % and 0.4 % below SST-Vm (0.0028253,
+  0.0026585); SSTm gives 0.0028254. NACA 0012, 10 deg, 225x65, point-vortex
+  far field: CL 1.07634, CD 0.014039 against SSTm's 1.07608, 0.014010.
+- **Strain production needs the leading edge resolved.** TMR's NACA 0012 at
+  10 deg on 113x33: `sst_1994` converges (9 orders) to CL 0.890, CD 0.0602,
+  `k` reaching 0.36 U_inf^2 in the first cell at the stagnation point and
+  `mu_t / mu` 1.7e4 above the leading-edge boundary layer; `sst_1994_v`
+  gives CL 1.037, CD 0.0232 there (SA: 1.035, 0.0243). On 225x65 the two
+  agree: CL 1.0758 / 1.0763, CD 0.01406 / 0.01418. The stagnation-point
+  anomaly of strain-based production, on a grid with 9e-4 chord cells round
+  a nose of radius 0.016; 113x33 is not a level of the SST case.
+- **A run starts with the sublayer's `omega`, not the far field's.** From
+  `omega_inf` everywhere (1e5 times too small on a wall) SST-2003 stalled on
+  the TMR plate, 35x25 and 137x97, either Jacobian: its production limiter
+  makes the `omega` source proportional to `omega` there, the implicit step
+  answers a source growing with its variable by halving it (the positivity
+  guard) seven times, and every later step is rejected at CFL 0.5. With
+  `omega = omega_inf + 6 nu / (beta_1 d^2)` at the start
+  (`TurbulenceModel.initial_rows`; Wilcox's sublayer solution) it settles in
+  620 steps on 35x25 (CD 0.002646). The 1994 versions, which do not limit
+  the `omega` production, converged from either start, to the same CD
+  (0.0026571 on 35x25).
+- **RAE 2822 case 6 (369x65, NPARC grid), not a pass criterion**: `sst`
+  gives CL 0.7124, CD 0.01171 (1020 steps, 9.2 orders); SA on the same grid
+  0.7212, 0.01245; the corrected experiment 0.743, 0.0127. SST is 4.1 % low
+  in CL and 7.8 % low in CD against the experiment, SA 2.9 % and 2.0 %.
+- **The explicit path runs SST but was not validated**: 4000 RK steps on the
+  35x25 plate drop the residual 3.4 orders, CD still falling.
+
 ## core/config.py
 
 - **float64 only.** A float32 path existed and was removed. The 5.9x

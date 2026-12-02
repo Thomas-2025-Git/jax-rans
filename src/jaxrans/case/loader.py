@@ -211,8 +211,16 @@ def _flow(case_doc: dict) -> tuple[FlowConditions, Freestream, list[str]]:
     model = turbulence["model"]
     if model != "none" and inviscid:
         raise CaseError("'turbulence.model' needs a viscous case (freestream.reynolds, altitude_m or pressure_Pa)")
-    if model == "none" and "freestream_nu_tilde_ratio" in given["turbulence"]:
-        raise CaseError("'turbulence.freestream_nu_tilde_ratio' given without a model")
+    # A far-field key of another model is an error, not a value silently unused.
+    family = "none" if model == "none" else "sst" if model.startswith("sst") else "sa"
+    for key, owner in (("freestream_nu_tilde_ratio", "sa"), ("freestream_intensity", "sst"),
+                       ("freestream_viscosity_ratio", "sst")):
+        if key in given["turbulence"] and family != owner:
+            raise CaseError(f"'turbulence.{key}' given without a model" if family == "none" else
+                            f"'turbulence.{key}' does not apply to the model '{model}'")
+    for key in ("freestream_intensity", "freestream_viscosity_ratio"):
+        if turbulence[key] is not None and not turbulence[key] > 0.0:
+            raise CaseError(f"'turbulence.{key}' must be positive or null, got {turbulence[key]}")
 
     flow = FlowConditions(
         mach=freestream["mach"],
@@ -222,6 +230,8 @@ def _flow(case_doc: dict) -> tuple[FlowConditions, Freestream, list[str]]:
         sutherland_ratio=sutherland_ratio,
         turbulence=None if model == "none" else model,
         nu_tilde_ratio=turbulence["freestream_nu_tilde_ratio"],
+        turbulence_intensity=turbulence["freestream_intensity"],
+        viscosity_ratio=turbulence["freestream_viscosity_ratio"],
         sweep_deg=freestream["sweep_deg"],
     )
     return flow, state, warnings

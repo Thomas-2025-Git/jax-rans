@@ -45,6 +45,22 @@ Breaking: the output files, the command line and the temperature keys changed.
 - Plotting moved out of the library to `scripts/plotting.py`.
 - Docs reorganized: setting up a case, running cases, outputs, boundary
   conditions, good practice.
+- **Menter's k-omega SST** (contributed by T. Zeinaty): `turbulence.model`
+  `sst` (TMR's SST-2003m), `sst_1994` (SSTm) and `sst_1994_v` (SST-Vm,
+  vorticity production), in 2D, 2.5D and 3D (`physics/sst.py`); far field
+  TMR's `k = 9e-9 a_inf^2`, `omega = 1e-6 rho a_inf^2 / mu`, or from
+  `turbulence.freestream_intensity` and `turbulence.freestream_viscosity_ratio`;
+  wall `omega = 60 nu / (beta_1 d_1^2)`. A far-field key of another model
+  (`freestream_nu_tilde_ratio` with SST) is now an error. A run starts with
+  the viscous sublayer's `omega` near walls
+  (`TurbulenceModel.initial_rows`). Result files hold `KRatio` and
+  `OmegaRatio` (`k / k_inf`, `omega / omega_inf`) and the residuals `Res_K`
+  and `Res_Omega`. Verified against the TMR formulas written
+  in sympy on every branch of every `min`/`max`, against the 3D operator on
+  an extrusion and the 2.5D one; new validation cases `tmr_flatplate_sst`
+  (137x97: CD 0.02 % and Cf 0.23 % below CFL3D's on the same grid) and
+  `tmr_naca0012_sst_a10`. SA results unchanged (residual bitwise the same op
+  by op). Measurements and what was rejected: docs/dev/notes.md.
 - **Turbulence models behind an interface** (contributed by T. Zeinaty):
   `physics.turbulence_model.TurbulenceModel` and the registry
   `physics.turbulence_registry.TURBULENCE_MODELS` replace the code that named

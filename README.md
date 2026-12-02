@@ -58,7 +58,8 @@ How to rerun them, with their sources: [validation/](validation/README.md).
 ## What it does
 
 - **Physics**: compressible Euler, laminar Navier-Stokes, Spalart-Allmaras
-  (SA-noft2, SA-neg, QCR2000); cell-centred finite volumes, HLLC or Roe
+  (SA-noft2, SA-neg, QCR2000), Menter's k-omega SST (2003 and 1994);
+  cell-centred finite volumes, HLLC or Roe
   fluxes, MUSCL reconstruction (minmod, van Albada, smooth van Albada or none).
 - **Grids**: generated O- and C-grids round any airfoil from its coordinate
   file; generated slat-main-flap sections; any point-matched multi-block

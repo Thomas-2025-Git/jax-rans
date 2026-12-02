@@ -23,7 +23,7 @@ from jaxrans.core.config import FlowConditions, NumericsConfig
 from tests.karman_trefftz import TMR, make_o_grid
 
 from ..single import PLATE_RULES, Single, atlas_of, fill_ghosts, from_canvas, n_symmetry, read_grid, to_canvas, wall_slice
-from jaxrans.numerics.residual import make_residual, primitive_from_conservative
+from jaxrans.numerics.residual import make_residual, primitive_from_conservative, uniform_canvas
 from jaxrans.numerics.turbulence import face_eddy_viscosity
 from jaxrans.physics import spalart_allmaras as sa
 from jaxrans.physics.navier_stokes import Viscosity
@@ -178,6 +178,91 @@ def test_an_implicit_step_on_a_rans_case_stays_finite() -> None:
         state, norm = step(state)
     assert state.U.shape[0] == NVAR_RANS and bool(jnp.all(jnp.isfinite(state.U)))
     assert np.isfinite(float(norm))
+
+
+@pytest.mark.parametrize("model", ["sst", "sst_1994", "sst_1994_v"])
+def test_sst_freestream_rows_and_the_analytic_source(model) -> None:
+    """A uniform state: the mean flow is undisturbed away from the wall, and
+    the turbulence rows are minus the volume times the model's source there
+    (the far-field decay of k and omega, no gradients)."""
+    from jaxrans.physics.turbulence_model import Local
+
+    grid = o_grid()
+    fl = FlowConditions(0.15, 10.0, 6e6, sutherland_ratio=198.6 / 540.0, turbulence=model)
+    op = Single(grid, fl, NumericsConfig(limiter="none"))
+    U = from_canvas(uniform_canvas(op.q_inf, op.atlas.grid, fl.gamma), op.atlas)     # not the run's start
+    assert U.shape == (6, grid.ni, grid.nj)
+    R = np.asarray(op.residual(U))
+    off = ~wall_influenced(grid)
+    assert np.abs(R[:4][:, off]).max() < 1e-12
+    d = from_canvas(op.distance, op.atlas)
+    at = Local(jnp.ones_like(d), jnp.ones((2,) + d.shape), jnp.full(d.shape, fl.mu_inf),
+               jnp.zeros((2, 2) + d.shape), jnp.zeros((2, 2) + d.shape), d)
+    expected = -np.asarray(grid.area) * np.asarray(op.model.source(at))
+    for row in range(2):
+        scale = np.abs(expected[row][off]).max()
+        assert scale > 0.0 and np.abs(R[4 + row][off] - expected[row][off]).max() < 1e-9 * scale
+
+
+def test_sst_wall_faces_hold_k_at_zero_and_omega_at_menters_value() -> None:
+    """Through the ghost fill of the residual: on the wall face ``k`` and the
+    eddy viscosity are exactly zero and ``omega = 60 nu / (beta_1 d^2)``."""
+    from jaxrans.numerics import boundary as bc
+    from jaxrans.numerics.turbulence import face_distances
+
+    grid = o_grid()
+    fl = FlowConditions(0.15, 10.0, 6e6, turbulence="sst")
+    op = Single(grid, fl, NumericsConfig(limiter="none"))
+    atlas, model = op.atlas, op.model
+    U = np.asarray(op.initial_state()).copy()
+    rng = np.random.default_rng(0)
+    U[4:] *= 1.0 + 50.0 * rng.random((2, grid.ni, grid.nj))
+    q = primitive_from_conservative(to_canvas(jnp.asarray(U), atlas), fl.gamma, 2)
+    conditions = bc.Conditions(op.q_inf, fl.gamma, bc.uniform_far_field(q, atlas, op.q_inf, fl.gamma),
+                               model, op.distance.reshape(-1))
+    filled = np.asarray(bc.fill_ghosts(q, atlas, conditions))
+    g = atlas.g
+    cell, ghost = filled[:, g:-g, g], filled[:, g:-g, g - 1]
+    assert np.abs(cell[4] + ghost[4]).max() == 0.0
+    d1 = np.asarray(op.distance)[g:-g, g]
+    want = 60.0 * fl.mu_inf / (cell[0] * 0.075 * d1**2) / model.omega_inf
+    np.testing.assert_allclose(0.5 * (cell[5] + ghost[5]), want, rtol=1e-13)
+    padded = jnp.pad(jnp.asarray(filled), ((0, 0), (1, 1), (1, 1)), mode="edge")
+    p1 = padded[:, g:-g, g:-g] if g > 1 else padded
+    distance = jnp.pad(bc.copy_ghosts(op.distance, atlas), 1, mode="edge")[g:-g, g:-g]
+    assert face_distances(distance, 2)[1].shape == (grid.ni, grid.nj + 1)
+    _, mu_t_j = face_eddy_viscosity(p1, Viscosity.of(fl), fl.gamma, model, 2, distance=distance)
+    assert float(jnp.max(jnp.abs(mu_t_j[:, 0]))) == 0.0 and float(jnp.min(mu_t_j[:, 1])) > 0.0
+
+
+@pytest.mark.parametrize("model", ["sst", "sst_1994_v"])
+def test_an_implicit_step_with_sst_stays_finite_and_positive(model) -> None:
+    """Six rows through the JVP, GMRES, the two scalar chains and the
+    positivity guard, from the model's start (the far field plus the sublayer's omega)."""
+    import jax
+
+    from jaxrans.core.config import ImplicitConfig
+    from jaxrans.solvers import implicit
+
+    grid = o_grid()
+    fl = FlowConditions(0.15, 10.0, 6e6, sutherland_ratio=198.6 / 540.0, turbulence=model)
+    num = NumericsConfig(limiter="none", solver="implicit")
+    atlas = atlas_of(grid, 2, True)
+    op = make_residual(atlas, fl, num)
+    step = jax.jit(implicit.make_newton_step(op, ImplicitConfig(), make_residual(atlas, fl, num, True)))
+    state = implicit.initial_state(op, ImplicitConfig())
+    for _ in range(5):
+        state, norm = step(state)
+    assert state.U.shape[0] == 6 and bool(jnp.all(jnp.isfinite(state.U)))
+    inside = np.asarray(atlas.interior)
+    assert np.asarray(state.U)[4:][:, inside].min() > 0.0
+    start = np.asarray(implicit.initial_state(op, ImplicitConfig()).U)
+    assert np.all(start[4][inside] == 1.0) and start[5][inside].min() > 1.0     # k_inf; omega_inf plus the sublayer's
+    d1 = np.asarray(op.distance)[inside].min()
+    np.testing.assert_allclose(start[5][inside].max(), 1.0 + 6.0 * fl.mu_inf / (0.075 * d1**2) / op.model.omega_inf,
+                               rtol=1e-12)
+    outside = ~inside
+    assert np.all(start[4:][:, outside] == 1.0)                                 # ghosts and gaps: the far field
 
 
 def test_update_relaxation_bounds_every_relative_change() -> None:

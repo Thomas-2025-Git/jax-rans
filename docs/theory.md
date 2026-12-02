@@ -23,6 +23,23 @@ that it is O(1) beside the flow variables; the stresses and heat flux use
 ∂(ρν̃)/∂t + ∇·(ρVν̃) = ρ c_b1 S̃ ν̃ − ρ c_w1 f_w (ν̃/d)² + (1/σ)[∇·((μ + ρν̃ f_n)∇ν̃) + c_b2 ρ|∇ν̃|²]
 ```
 
+With Menter's k-ω SST two equations are solved instead, for `ρk` and `ρω`,
+each stored over its far-field value. `turbulence.model` selects the version,
+named as NASA's Turbulence Modeling Resource names them: `sst` (SST-2003m),
+`sst_1994` (SSTm) and `sst_1994_v` (SST-Vm, vorticity production). All are "m"
+forms: production `μ_t S²` (or `μ_t Ω²`), and no `2/3 ρk` in the stress.
+
+```
+∂(ρk)/∂t + ∇·(ρVk) = P̃ − β* ρωk + ∇·((μ + σ_k μ_t)∇k)
+∂(ρω)/∂t + ∇·(ρVω) = γρ P̃/μ_t − βρω² + ∇·((μ + σ_ω μ_t)∇ω) + 2(1 − F1) ρσ_ω2 ∇k·∇ω / ω
+μ_t = ρ a1 k / max(a1 ω, S F2)
+```
+
+On a wall `k = 0` and `ω = 60 ν / (β1 d1²)`, `d1` the wall distance of the
+first cell centre. The far field defaults to TMR's values, `k = 9e-9 a∞²`,
+`ω = 1e-6 ρ∞ a∞² / μ∞`; `turbulence.freestream_intensity` and
+`turbulence.freestream_viscosity_ratio` replace them.
+
 ## Discretization
 
 - **Cell-centred finite volume** on structured blocks. Every grid, single- or

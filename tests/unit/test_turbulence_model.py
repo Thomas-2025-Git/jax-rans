@@ -145,3 +145,12 @@ def test_positive_rows_lose_at_most_half_per_step() -> None:
     for name in TURBULENCE_MODELS:
         model = turbulence_model(flow(name))
         assert model.positive == () or len(model.positive) == model.n_rows
+
+
+def test_a_run_starts_from_the_far_field_unless_the_model_says_otherwise() -> None:
+    grid = make_o_grid(16, 24, 1e-3)
+    atlas = atlas_of(grid, 2, True)
+    op = make_residual(atlas, flow("sa_noft2"), NumericsConfig(limiter="none"))
+    assert op.model.initial_rows(op.distance) is None and op.initial_turbulence is None
+    U = np.asarray(op.initial_state())
+    assert np.all(U[4] == U[0] * 3.0)

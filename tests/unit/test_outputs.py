@@ -175,6 +175,34 @@ def test_turbulence_rows_are_written_and_read_back_by_the_models_names(tmp_path)
         read_state(tmp_path, grid, flow.gamma, Other(nu_inf=flow.mu_inf))
 
 
+def test_sst_rows_are_written_and_read_back(tmp_path) -> None:
+    """SST's two rows as ``KRatio`` and ``OmegaRatio``, its equations as
+    ``Res_K`` and ``Res_Omega``; a restart reads them back, and an SA result
+    is refused for an SST case."""
+    import jax.numpy as jnp
+
+    from jaxrans.io.results import read_state, write_volume
+    from jaxrans.numerics.residual import make_residual
+    from jaxrans.physics.turbulence_registry import turbulence_model
+    from jaxrans.post.fields import volume_fields
+
+    case = load_case(EXAMPLES / "naca0012_blunt_sa", ("case.turbulence.model=sst",))
+    flow, grid = case.flow, case.grid()
+    U = make_residual(grid, flow, case.numerics).initial_state()
+    fields = volume_fields(case, grid, U, residual=jnp.ones_like(U))
+    for block in fields:
+        assert {"KRatio", "OmegaRatio", "ViscosityEddyRatio", "Res_K", "Res_Omega"} <= set(block)
+        assert "NuTildeRatio" not in block and "Res_NuTilde" not in block
+        assert np.all(block["OmegaRatio"] >= 1.0) and np.all(block["ViscosityEddyRatio"] > 0.0)
+    write_volume(tmp_path / "volume.cgns", grid.mesh, fields, flow, "t")
+    inside = np.asarray(grid.interior)
+    back = np.asarray(read_state(tmp_path, grid, flow.gamma, turbulence_model(flow)))
+    np.testing.assert_allclose(back[:, inside], np.asarray(U)[:, inside], rtol=1e-12)
+    sa = load_case(EXAMPLES / "naca0012_blunt_sa").flow
+    with pytest.raises(KeyError, match="no 'NuTildeRatio'"):
+        read_state(tmp_path, grid, flow.gamma, turbulence_model(sa))
+
+
 @pytest.mark.parametrize("example", ["naca0012_euler", pytest.param("main_flap_sa", marks=pytest.mark.slow)])
 def test_the_largest_residual_is_placed_at_a_cell_of_the_grid(example) -> None:
     """``Res_Max_X/Y`` is the centre of a real cell: single- and multi-block canvases."""

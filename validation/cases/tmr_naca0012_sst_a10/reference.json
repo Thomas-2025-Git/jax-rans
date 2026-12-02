@@ -1,0 +1,27 @@
+{
+    "suite": "rans",
+    "order": 4,
+    "levels": [
+        {
+            "file": "data/grids/n0012_225-65.p2dfmt"
+        },
+        {
+            "file": "data/grids/n0012_449-129.p2dfmt.gz"
+        }
+    ],
+    "reference": {
+        "cl": 1.0778,
+        "cd": 0.012362,
+        "cl_spread": 0.0075,
+        "cd_spread": 0.00017,
+        "cl_tol": 0.01,
+        "cd_tol": 0.05,
+        "isolates": "SST at moderate lift",
+        "sources": [
+            "https://tmbwg.github.io/turbmodels/naca0012_val_sst.html",
+            "validation/references/tmr_naca0012/n0012clcd_cfl3d_sst.dat"
+        ],
+        "notes": "CFL3D (SSTm) on 897x257 with the point-vortex far field; FUN3D 1.0840 / 0.01253, NTS 1.0765 / 0.01251 (the spreads). TMR gives SST results on that grid only, so a level is judged against it with the SA case's tolerances, cd_tol 5 % being what CFL3D's SA result needs at 449x129. This code: 225x65 CL 1.07608, CD 0.014010 (CD 13 % high, as CFL3D's SA result is on that grid: the level is listed for the trend, not to pass); 449x129 CL 1.07897, CD 0.012523 (+0.11 %, +1.3 %)."
+    },
+    "settled_cl_spread": 0.0001
+}

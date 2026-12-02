@@ -30,7 +30,8 @@ def test_every_validation_case_and_level_parses(name) -> None:
 
 
 def test_suites_are_ordered() -> None:
-    assert [c.name for c in v.suite("rans")] == ["tmr_flatplate_sa", "tmr_naca0012_sa_a10"]
+    assert [c.name for c in v.suite("rans")] == ["tmr_flatplate_sa", "tmr_flatplate_sst", "tmr_naca0012_sa_a10",
+                                                    "tmr_naca0012_sst_a10"]
     with pytest.raises(KeyError, match="rans"):
         v.suite("nope")
 

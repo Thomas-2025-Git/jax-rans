@@ -6,7 +6,7 @@ residual must be the 2D residual times the cell depth ``dz`` in every plane,
 with no ``z`` momentum: the 3D faces are the 2D ones times ``dz``, the end
 planes mirror ``w = 0`` onto itself, and every ``z`` difference vanishes. Every
 2D topology (O seam, C wake cut, the plate's symmetry, inflow and outflow
-patches), Euler, laminar and SA, first and second order: the 2D validations
+patches), Euler, laminar, SA and SST, first and second order: the 2D validations
 then check the 3D code too.
 """
 
@@ -55,6 +55,9 @@ PHYSICS = {
     "laminar": FlowConditions(mach=0.5, alpha_deg=1.0, reynolds=5000.0),
     "sa": FlowConditions(mach=0.15, alpha_deg=10.0, reynolds=6e6, sutherland_ratio=198.6 / 540.0,
                          turbulence="sa_noft2"),
+    "sst": FlowConditions(mach=0.15, alpha_deg=10.0, reynolds=6e6, sutherland_ratio=198.6 / 540.0,
+                          turbulence="sst"),
+    "sst_1994_v": FlowConditions(mach=0.3, alpha_deg=4.0, reynolds=6e6, turbulence="sst_1994_v"),
 }
 
 
@@ -92,7 +95,7 @@ def test_extruded_residual_is_the_2d_residual_in_every_plane(topology, physics, 
     R2 = np.asarray(op2.residual(jnp.asarray(U2)))[block2]
     R3 = np.asarray(op3.residual(jnp.asarray(U3)))[(slice(None),) + (slice(g, -g),) * 3]
     scale = np.abs(R2).max(axis=(1, 2))[:, None, None]
-    rows = [0, 1, 2, 4] + ([5] if R3.shape[0] == 6 else [])
+    rows = [0, 1, 2, 4] + list(range(5, R3.shape[0]))
     for k in range(NK):
         worst = float(np.max(np.abs(R3[rows, :, :, k] / DZ - R2) / scale))
         assert worst < 1e-11, f"plane {k}: relative difference {worst:.2e}"

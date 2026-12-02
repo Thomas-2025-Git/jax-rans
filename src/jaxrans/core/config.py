@@ -33,6 +33,8 @@ class FlowConditions:
     turbulence: str | None = None
     nu_tilde_ratio: float = 3.0
     sweep_deg: float | None = None
+    turbulence_intensity: float | None = None
+    viscosity_ratio: float | None = None
 
     def __post_init__(self) -> None:
         if not self.mach > 0.0:
@@ -61,6 +63,10 @@ class FlowConditions:
             raise ValueError("a turbulence model needs a Reynolds number")
         if not self.nu_tilde_ratio > 0.0:
             raise ValueError(f"nu_tilde_ratio must be positive, got {self.nu_tilde_ratio}")
+        for name in ("turbulence_intensity", "viscosity_ratio"):
+            value = getattr(self, name)
+            if value is not None and not value > 0.0:
+                raise ValueError(f"{name} must be positive or None, got {value}")
         if abs(self.alpha_deg) > 90.0:
             raise ValueError(f"alpha_deg out of range, got {self.alpha_deg}")
 

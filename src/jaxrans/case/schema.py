@@ -158,9 +158,15 @@ CASE: dict[str, tuple[Key, ...]] = {
     ),
     "turbulence": (
         Key("model", "string", "none", "`sa_noft2`: Spalart-Allmaras without ft2, with SA-neg; "
-            "`sa_noft2_qcr`: the same with the quadratic constitutive relation (QCR2000)",
+            "`sa_noft2_qcr`: the same with the quadratic constitutive relation (QCR2000); "
+            "`sst`: Menter's k-omega SST of 2003 (TMR's SST-2003m); `sst_1994`, `sst_1994_v`: the 1994 "
+            "model with strain and with vorticity production (TMR's SSTm and SST-Vm)",
             choices=("none", *TURBULENCE_MODELS)),
-        Key("freestream_nu_tilde_ratio", "number", 3.0, "far-field nu~/nu (3 to 5)"),
+        Key("freestream_nu_tilde_ratio", "number", 3.0, "Spalart-Allmaras: far-field nu~/nu (3 to 5)"),
+        Key("freestream_intensity", "number|null", None, "SST: far-field turbulence intensity Tu, "
+            "k = 3/2 (Tu U_inf)^2; `null`: TMR's k = 9e-9 a_inf^2"),
+        Key("freestream_viscosity_ratio", "number|null", None, "SST: far-field mu_t/mu, which sets omega; "
+            "`null`: TMR's 0.009 (omega = 1e-6 rho a_inf^2 / mu without an intensity)"),
     ),
 }
 

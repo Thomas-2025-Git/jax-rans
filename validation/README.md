@@ -1,13 +1,15 @@
 # Validation
 
-Six cases against published data. The solver in `src/jaxrans` knows nothing
+Eight cases against published data. The solver in `src/jaxrans` knows nothing
 about them: each is an ordinary case directory, plus the reference it is judged
 against.
 
 | case | reference | this code |
 |---|---|---|
 | `tmr_flatplate_sa`: flat plate, SA, 137x97 (NASA TMR) | CFL3D, 545x385: Cf(0.97) 2.70562e-3 | 2.70546e-3 |
+| `tmr_flatplate_sst`: flat plate, SST-Vm, 137x97 (NASA TMR) | CFL3D, same grid: Cf(0.97) 2.66477e-3, CD 2.82597e-3 | 2.65847e-3, 2.825e-3 |
 | `tmr_naca0012_sa_a10`: NACA 0012, SA, 10 deg, 897x257 (NASA TMR) | CFL3D, same grid: CL 1.09112, CD 0.012371 | CL 1.09076, CD 0.012349 |
+| `tmr_naca0012_sst_a10`: NACA 0012, SSTm, 10 deg, 449x129 (NASA TMR) | CFL3D, 897x257: CL 1.0778, CD 0.012362 | CL 1.07897, CD 0.012523 |
 | `nparc_rae2822_case6`: RAE 2822 case 6, SA, 369x65 (AGARD) | WIND, same grid: CL 0.73096, CD 0.012117, shock 0.5455 c | CL 0.72118, CD 0.012452, shock 0.5455 c |
 | `jaxa_30p30n_a5p5`: 30P30N, SA, 5.5 deg, 261k cells (JAXA) | JAXA's RANS: CL 2.877 | CL 2.8756 |
 | `gen_30p30n_a5p5`: the same on the generated grid, 165k cells | JAXA's RANS: CL 2.877 | CL 2.846 |

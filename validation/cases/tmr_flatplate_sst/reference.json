@@ -1,0 +1,32 @@
+{
+    "suite": "rans",
+    "order": 2,
+    "notes": "SST on the SA case's grids and conditions: Cf and CD on each grid against CFL3D's on the same grid.",
+    "levels": [
+        {
+            "file": "data/grids/flatplate_clust2_4levelsdown_35x25.p2dfmt"
+        },
+        {
+            "file": "data/grids/flatplate_clust2_3levelsdown_69x49.p2dfmt"
+        },
+        {
+            "file": "data/grids/flatplate_clust2_2levelsdown_137x97.p2dfmt"
+        }
+    ],
+    "reference": {
+        "cl": null,
+        "cd": 0.00282597,
+        "cd_spread": 5.3e-05,
+        "cd_tol": 0.005,
+        "cf_x": 0.97008,
+        "cf": 0.00266477,
+        "cf_tol": 0.005,
+        "isolates": "the SST model on a canonical boundary layer, grid by grid against CFL3D",
+        "sources": [
+            "https://tmbwg.github.io/turbmodels/flatplate_sst.html",
+            "validation/references/tmr_flatplate/cf_convergence_sstv.dat, drag_convergence_sstv.dat"
+        ],
+        "notes": "CFL3D (SST-Vm) on the last level's grid, 137x97. Per grid, CFL3D CD / Cf(0.97): 35x25 0.00270623 / 0.00255183; 69x49 0.00278507 / 0.00262625; 137x97 0.00282597 / 0.00266477; 545x385 0.00285332 / 0.00269085. This code: 35x25 0.002657 / 0.0024981 (-1.8 %, -2.1 %); 69x49 0.002773 / 0.0026071 (-0.44 %, -0.73 %); 137x97 0.002825 / 0.0026585 (-0.02 %, -0.23 %). cd_spread is CFL3D minus FUN3D at 137x97 (FUN3D 0.00277329, 1.9 % lower): the tolerance, 0.5 %, is a quarter of what the two reference codes differ by on this grid."
+    },
+    "settled_cl_spread": 1e-06
+}

@@ -1,0 +1,37 @@
+{
+    "general": {
+        "case_name": "tmr_naca0012_sst_a10",
+        "description": "NASA TMR NACA 0012 validation, SSTm, M 0.15, Re 6e6, alpha 10 deg"
+    },
+    "domain": {
+        "grid": "file",
+        "file": "data/grids/n0012_449-129.p2dfmt.gz",
+        "notes": "TMR's family I C-grids, far field ~500 chords; not tracked, see data/grids/README.md."
+    },
+    "boundary_conditions": {
+        "wall": {
+            "type": "no_slip_wall"
+        },
+        "farfield": {
+            "type": "far_field",
+            "model": "point_vortex"
+        },
+        "notes": "Point-vortex far field, as CFL3D's SST results on TMR ('Lifting results have point vortex farfield correction on')."
+    },
+    "freestream": {
+        "mach": 0.15,
+        "alpha_deg": 10.0,
+        "reynolds": 6000000.0,
+        "temperature_K": 300.0
+    },
+    "material_properties": {
+        "specific_heat_ratio": 1.4,
+        "dynamic_viscosity": "sutherland",
+        "sutherland_temperature_K": 110.33333333,
+        "prandtl_number": 0.72
+    },
+    "turbulence": {
+        "model": "sst_1994",
+        "notes": "CFL3D's input for this case sets ikoprod 1, strain-rate production: TMR's SSTm."
+    }
+}

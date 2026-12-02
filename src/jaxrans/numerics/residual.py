@@ -223,6 +223,7 @@ class ResidualOperator:
     viscosity: Viscosity | None = None
     model: TurbulenceModel | None = None
     distance: Array | None = None
+    initial_turbulence: Array | None = None
 
     @property
     def grid(self) -> Grid:
@@ -246,8 +247,15 @@ class ResidualOperator:
         return face_wave_speeds(U, self.atlas, self.gamma, self.viscosity, self.model)
 
     def initial_state(self, dtype=jnp.float64) -> Array:
-        """The freestream on every canvas cell."""
-        return uniform_canvas(self.q_inf, self.grid, self.gamma, dtype)
+        """The freestream on every canvas cell; in the block cells, the
+        model's own start for its rows where it has one
+        (``TurbulenceModel.initial_rows``)."""
+        U = uniform_canvas(self.q_inf, self.grid, self.gamma, dtype)
+        if self.initial_turbulence is None:
+            return U
+        rows = Rows(self.components).turbulence
+        start = (self.q_inf[RHO] * self.initial_turbulence).astype(dtype)
+        return U.at[rows].set(jnp.where(self.atlas.interior, start, U[rows]))
 
 
 def uniform_canvas(q: Array, grid: Grid, gamma: float, dtype=jnp.float64) -> Array:
@@ -338,4 +346,5 @@ def make_residual(
         time_step=partial(local_time_step, grid=canvas, gamma=gamma, cfl=numerics.cfl,
                           viscosity=viscosity, model=model),
         atlas=atlas, q_inf=q_inf, gamma=gamma, viscosity=viscosity, model=model, distance=distance,
+        initial_turbulence=None if model is None else model.initial_rows(distance),
     )

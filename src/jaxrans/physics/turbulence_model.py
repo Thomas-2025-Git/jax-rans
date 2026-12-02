@@ -11,7 +11,8 @@ evaluated at cells and at faces, in 2D and 3D.
 Only what both an algebraic-length-scale model (Spalart-Allmaras) and a
 two-equation one (``k``-``omega`` SST) need is here:
 
-* the far-field values, the wall ghost of every row (odd, so the face value
+* the far-field values (and, optionally, a better start than them), the wall
+  ghost of every row (odd, so the face value
   is zero, or a value set on the wall from the first cell's wall distance),
   and the floor under which a relative update is not measured;
 * the eddy viscosity, one diffusion coefficient and one source per row, and
@@ -96,6 +97,12 @@ class TurbulenceModel:
     def freestream(self) -> tuple:
         """Far-field value of every row, as stored."""
         raise NotImplementedError
+
+    def initial_rows(self, distance: Array) -> Array | None:
+        """The rows a run starts from, ``(n_rows, *distance.shape)``, where the
+        far-field values are a poor start; ``None`` (the default): the far
+        field everywhere."""
+        return None
 
     def wall_ghost(self, q: Array, distance: Array | None, gamma: float, components: int) -> Array:
         """Ghost rows ``(n_rows, n)`` across a wall, from the primitive state

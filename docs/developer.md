@@ -60,7 +60,7 @@ the registry, and if it needs a new case key, add one line to
 | grid sources, `case/domain.py` | `o_grid`, `c_grid`, `file` |
 | boundary conditions, `numerics/boundary.py` | `slip_wall`, `no_slip_wall`, `symmetry`, `far_field`, `inflow_total`, `outflow_static` |
 | far-field models, `numerics/boundary.py` | `freestream` (default), `point_vortex` |
-| turbulence models, `physics/turbulence_registry.py` | `sa_noft2`, `sa_noft2_qcr` |
+| turbulence models, `physics/turbulence_registry.py` | `sa_noft2`, `sa_noft2_qcr`, `sst`, `sst_1994`, `sst_1994_v` |
 
 A turbulence model is a subclass of `physics.turbulence_model.TurbulenceModel`:
 its rows after the mean flow (`core.state.Rows.turbulence`), their far-field
@@ -83,7 +83,7 @@ JAX_PLATFORMS=cpu python -m pytest tests -q -m slow         # manufactured solut
 ```
 
 - `tests/unit/`: each piece on its own (fluxes, limiters, boundary
-  conditions, grid generation and readers, viscous terms, SA terms, the turbulence-model interface, GMRES,
+  conditions, grid generation and readers, viscous terms, SA and SST terms, the turbulence-model interface, GMRES,
   preconditioners, the driver, the schema).
 - `tests/verification/`: metric identities, freestream preservation, the
   implicit path, the Navier-Stokes manufactured solution, batched sweeps

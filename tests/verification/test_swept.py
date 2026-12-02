@@ -38,6 +38,9 @@ PHYSICS = {
     "laminar": FlowConditions(mach=0.5, alpha_deg=1.0, reynolds=5000.0),
     "sa": FlowConditions(mach=0.15, alpha_deg=10.0, reynolds=6e6, sutherland_ratio=198.6 / 540.0,
                          turbulence="sa_noft2"),
+    "sst": FlowConditions(mach=0.15, alpha_deg=10.0, reynolds=6e6, sutherland_ratio=198.6 / 540.0,
+                          turbulence="sst"),
+    "sst_1994_v": FlowConditions(mach=0.3, alpha_deg=4.0, reynolds=6e6, turbulence="sst_1994_v"),
     "qcr": FlowConditions(mach=0.7, alpha_deg=2.0, reynolds=6e6, turbulence="sa_noft2_qcr"),
 }
 

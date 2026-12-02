@@ -31,3 +31,22 @@ Which numbers to compare against:
 - The seven-code validation table (897x257, with point vortex) at 0/10/15°:
   CL ≈ 0 / 1.0891-1.1000 / 1.5446-1.5642, CD 0.00812-0.00830 /
   0.01225-0.01245 / 0.02073-0.02159.
+
+## SST
+
+Downloaded 2026-12-02 from <https://tmbwg.github.io/turbmodels/naca0012_val_sst.html>
+(`NACA0012_validation/`), unmodified. Same flow as above; far field
+`k = 9e-9 a∞²`, `ω = 1e-6 ρ∞ a∞² / μ∞`.
+
+**Model:** TMR's SSTm, the 1994 model with strain-rate production
+(`ikoprod 1` in the CFL3D input) and without the `2/3 rho k` term.
+
+| file | content |
+|---|---|
+| `n0012clcd_cfl3d_sst.dat` | CFL3D CL, CD at 0/10/15°, 897x257, **with** point-vortex far field |
+| `n0012cp_cfl3d_sst.dat`, `n0012cf_cfl3d_sst.dat` | CFL3D surface Cp and Cf, same runs |
+| `n0012_cfl3d_typical_sst.inp` | the CFL3D input |
+
+TMR gives SST results on the 897x257 grid only (CFL3D CL 1.0778, CD 0.01236
+at 10°; FUN3D 1.0840, 0.01253; NTS 1.0765, 0.01251): there is no per-grid
+value to judge a coarser level against, and no result without the point vortex.

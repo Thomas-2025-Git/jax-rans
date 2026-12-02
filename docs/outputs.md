@@ -71,6 +71,7 @@ of unit chord):
 | `WallShear` | tau_w / (rho_inf a_inf^2) | |
 | `X`, `Y`, `Z`, `WallDistance` | length / grid unit | |
 | `NuTildeRatio` | nu~ / nu_inf (SA variable over the freestream kinematic viscosity) | `freestream_nu_tilde_ratio` (3) |
+| `KRatio`, `OmegaRatio` | k / k_inf, omega / omega_inf (SST) | 1 |
 | `Mach`, `ViscosityEddyRatio`, `YPlus` | dimensionless already | |
 | `CoefPressure`, `CoefFriction` | (p - p_inf) / q_inf, tau_w / q_inf, with q_inf = rho_inf V_inf^2 / 2 | 0 |
 
@@ -102,7 +103,8 @@ All values are at cell centres.
 | `Mach` | local Mach number |
 | `CoefPressure` | pressure coefficient |
 | `NuTildeRatio` | SA variable over the freestream kinematic viscosity, `nu~ / nu_inf` (SA only) |
-| `ViscosityEddyRatio` | eddy viscosity over laminar viscosity, `mu_t / mu` (SA only) |
+| `KRatio`, `OmegaRatio` | SST's `k` and `omega` over their far-field values (SST only) |
+| `ViscosityEddyRatio` | eddy viscosity over laminar viscosity, `mu_t / mu` (with a turbulence model; for SST its bound `rho k / omega`, the shear-stress limiter not applied) |
 | `WallDistance` | distance to the nearest wall (viscous only) |
 | `Res_Density`, `Res_MomentumX`, ... | what is left of each equation: the cell's net flux |
 

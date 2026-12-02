@@ -233,3 +233,27 @@ def test_every_command_line_option_is_in_the_guide() -> None:
         for action in parser._actions:
             for option in action.option_strings:
                 assert f"`{option}`" in guide, f"{name} {option}"
+
+
+def test_far_field_turbulence_keys_belong_to_their_model() -> None:
+    """A key of another model is an error, not a value silently unused."""
+    case, numerical = minimal()
+    case["freestream"]["reynolds"] = 1e6
+    case["turbulence"] = {"model": "sst", "freestream_intensity": 0.01, "freestream_viscosity_ratio": 10.0}
+    flow = parse_case(case, numerical).flow
+    assert (flow.turbulence, flow.turbulence_intensity, flow.viscosity_ratio) == ("sst", 0.01, 10.0)
+    case["turbulence"] = {"model": "sst_1994_v"}
+    flow = parse_case(case, numerical).flow
+    assert flow.turbulence_intensity is None and flow.viscosity_ratio is None
+    for model, key in (("sst", "freestream_nu_tilde_ratio"), ("sa_noft2", "freestream_intensity"),
+                       ("sa_noft2_qcr", "freestream_viscosity_ratio")):
+        case["turbulence"] = {"model": model, key: 3.0}
+        with pytest.raises(CaseError, match=f"{key}' does not apply to the model '{model}'"):
+            parse_case(case, numerical)
+    for key in ("freestream_nu_tilde_ratio", "freestream_intensity", "freestream_viscosity_ratio"):
+        case["turbulence"] = {key: 3.0}
+        with pytest.raises(CaseError, match="without a model"):
+            parse_case(case, numerical)
+    case["turbulence"] = {"model": "sst", "freestream_intensity": -0.01}
+    with pytest.raises(CaseError, match="must be positive"):
+        parse_case(case, numerical)

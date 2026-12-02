@@ -15,3 +15,25 @@ per plate length 2.
 
 CFL3D approaches the limit from above and FUN3D from below, so a third code's
 coarse-grid value should fall between theirs on the same grid.
+
+## SST
+
+Downloaded 2026-12-02 from <https://tmbwg.github.io/turbmodels/flatplate_sst.html>
+(`FlatPlate/SST/`), unmodified; `cfl3d_typical_sstv.inp` is that page's
+`cfl3d_typical.inp`, renamed beside the SA one.
+
+**Model:** TMR's SST-Vm, the 1994 model with vorticity production and
+without the `2/3 rho k` term (the page was labelled SST-V until 2020). Same
+flow as above; far field `k = 9e-9 a∞²`, `ω = 1e-6 ρ∞ a∞² / μ∞`
+(`μ_t/μ = 0.009`, Tu = 0.039 %).
+
+| file | content |
+|---|---|
+| `cf_convergence_sstv.dat` | Cf at x = 0.97008 per grid (N = cells), CFL3D and FUN3D |
+| `drag_convergence_sstv.dat` | CD per grid, CFL3D and FUN3D |
+| `cfl3d_typical_sstv.inp` | the CFL3D input (`ivisc 7`, no `ikoprod`: vorticity production) |
+
+On a given grid the two codes differ by more than for SA (137x97: CD
+0.00282597 and 0.00277329, 1.9 %): they are not a bracket for a third code.
+The data are not grid-converged values: CFL3D's CD still moves by 0.27 %
+between the two finest grids.
