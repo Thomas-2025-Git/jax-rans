@@ -14,6 +14,11 @@ solved; ``first_order`` (default) the first-order one, the second-order
 residual staying on the right-hand side (defect correction): same fixed point,
 no limiter kinks in the operator, and the system the preconditioner
 approximates.
+
+A physical time step of a time-accurate run (``unsteady.py``) is the same
+iteration on ``R*(U) = R(U) + shift U + source``: the step takes the two
+fields, adds them to the residual it solves and ``shift`` to its operator and
+preconditioner. Without them (a steady run) nothing of it is traced.
 """
 
 from __future__ import annotations
@@ -87,11 +92,17 @@ def make_newton_step(
     config: ImplicitConfig = ImplicitConfig(),
     jacobian_operator: ResidualOperator | None = None,
     monitors: bool = False,
-) -> Callable[[ImplicitState], tuple[ImplicitState, Array]]:
-    """``step(state) -> (state, |R(U)| before the update)``; ``jacobian_operator``
-    (a first-order residual: defect correction) supplies the linear operator,
-    ``None`` linearizes ``operator`` itself. ``monitors``: report
-    ``driver.Monitors`` instead of the norm alone."""
+) -> Callable[..., tuple[ImplicitState, Array]]:
+    """``step(state, unsteady=None) -> (state, |R(U)| before the update)``;
+    ``jacobian_operator`` (a first-order residual: defect correction) supplies
+    the linear operator, ``None`` linearizes ``operator`` itself. ``monitors``:
+    report ``driver.Monitors`` instead of the norm alone.
+
+    ``unsteady = (shift, source)``, traced canvas fields ``(*canvas shape)``
+    and ``(nvar, *canvas shape)``, both zero outside the block cells: the
+    step then iterates on ``R(U) + shift U + source`` (dual time stepping),
+    which replaces ``R`` in the norm returned, the right-hand side and the
+    CFL ramp."""
     gamma = operator.gamma
     prepare_preconditioner = get_preconditioner(config.preconditioner)(
         operator.atlas, gamma, operator.viscosity, operator.model, operator.distance
@@ -99,8 +110,9 @@ def make_newton_step(
     exact_jacobian = jacobian_operator is None
     jacobian_source = operator if exact_jacobian else jacobian_operator
 
-    def step(state: ImplicitState) -> tuple[ImplicitState, Array]:
+    def step(state: ImplicitState, unsteady: tuple[Array, Array] | None = None) -> tuple[ImplicitState, Array]:
         U, cfl = state.U, state.cfl
+        shift = None if unsteady is None else unsteady[0]
 
         # One linearization serves the whole Krylov solve; the branch is
         # resolved at trace time, not in the loop.
@@ -109,13 +121,22 @@ def make_newton_step(
         else:
             residual = operator.residual(U)
             _, jvp = jax.linearize(jacobian_source.residual, U)
+        if unsteady is not None:
+            residual = residual + shift[None] * U + unsteady[1]
         norm = operator.norm(residual)
 
         lambdas = operator.wave_speeds(U)
         volume_over_dt = cell_wave_speed_sum(lambdas) / cfl
 
+        if unsteady is not None:
+            volume_over_dt = volume_over_dt + shift
+            preconditioner = prepare_preconditioner(U, lambdas, cfl, shift)
+        else:
+            preconditioner = prepare_preconditioner(U, lambdas, cfl)
+
         def matvec(dU: Array) -> Array:
-            """Action of ``V/dt I + dR/dU``."""
+            """Action of ``V/dt I + dR/dU``, ``dt`` the pseudo-time step (plus
+            the physical step's ``shift``)."""
             return volume_over_dt[None] * dU + jvp(dU)
 
         # Right preconditioning, so GMRES minimizes the true linear residual
@@ -123,7 +144,7 @@ def make_newton_step(
         dU, action = gmres_right(
             matvec,
             -residual,
-            prepare_preconditioner(U, lambdas, cfl),
+            preconditioner,
             restart=config.krylov_subspace,
             maxiter=config.krylov_restarts,
             tol=config.krylov_tol,

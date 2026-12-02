@@ -7,7 +7,8 @@ dissipation. With the face flux ``1/2 (F.S(U_L) + F.S(U_R)) - 1/2 lambda_f
     dR_c/dU_c  = 1/2 sum_f lambda_f I            (sum_f S_out = 0 removes A)
     dR_c/dU_nb = 1/2 A(U_nb, S_out) - 1/2 lambda_f I
 
-and the pseudo-time term adds ``V/dt = sum_f lambda_f / CFL`` to the diagonal.
+and the pseudo-time term adds ``V/dt = sum_f lambda_f / CFL`` to the diagonal;
+a physical time step (``unsteady.py``) adds its ``shift`` there too.
 
 ``line_j`` keeps the off-diagonal blocks along the atlas's line chains (cells
 linked along each block's wall-normal index, ``j`` in 2D, continued through a
@@ -42,9 +43,11 @@ def families(fields: tuple[Array, ...]) -> Array:
 
 
 class Preconditioner(Protocol):
-    def __call__(self, U: Array, lambdas: tuple[Array, ...], cfl: Array) -> Callable[[Array], Array]:
+    def __call__(self, U: Array, lambdas: tuple[Array, ...], cfl: Array,
+                 shift: Array | None = None) -> Callable[[Array], Array]:
         """Freeze at a state and the face wave speeds (one array per face
-        family); return ``r -> M^-1 r`` on canvas fields."""
+        family); return ``r -> M^-1 r`` on canvas fields. ``shift`` (a canvas
+        field, a physical time step's) is added to every row's diagonal."""
         ...
 
 
@@ -71,15 +74,16 @@ def get_preconditioner(name: str) -> PreconditionerFactory:
         raise KeyError(f"unknown preconditioner '{name}'. Available: {sorted(PRECONDITIONERS)}") from None
 
 
-def diagonal(lambdas: tuple[Array, ...], cfl: Array) -> Array:
-    """``sum_f lambda_f (1/CFL + 1/2)`` per cell."""
-    return cell_wave_speed_sum(lambdas) * (1.0 / cfl + 0.5)
+def diagonal(lambdas: tuple[Array, ...], cfl: Array, shift: Array | None = None) -> Array:
+    """``sum_f lambda_f (1/CFL + 1/2)`` per cell [``+ shift``]."""
+    d = cell_wave_speed_sum(lambdas) * (1.0 / cfl + 0.5)
+    return d if shift is None else d + shift
 
 
 @register_preconditioner("none")
 def identity(atlas: Atlas, gamma: float, viscosity=None, model=None, distance=None) -> Preconditioner:
     """No preconditioning: the control."""
-    return lambda U, lambdas, cfl: (lambda r: r)
+    return lambda U, lambdas, cfl, shift=None: (lambda r: r)
 
 
 # --- Chains --------------------------------------------------------------------
@@ -207,14 +211,14 @@ def chain_solver(lower: Array, diag: Array, upper: Array, layout: Layout):
 
 
 def flow_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: Atlas,
-                      gamma: float, layout: Layout):
+                      gamma: float, layout: Layout, shift: Array | None = None):
     """``(lower, diag, upper)`` of the mean-flow chains, ``(L, n_lines, d+2, d+2)``."""
     grid = atlas.grid
     nv = grid.components
     m = Rows(nv).n_flow
     q = primitive_from_conservative(U, gamma, nv)
     eye = jnp.eye(m, dtype=U.dtype)
-    d = jnp.where(layout.valid, layout.gather(diagonal(lambdas, cfl)), 1.0)
+    d = jnp.where(layout.valid, layout.gather(diagonal(lambdas, cfl, shift)), 1.0)
     diag = d.T[:, :, None, None] * eye
     S, lam = grid.faces, lambdas
 
@@ -233,14 +237,16 @@ def flow_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: A
 
 
 def sa_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: Atlas,
-                    gamma: float, viscosity, model: sa.SAModel, distance: Array, layout: Layout):
+                    gamma: float, viscosity, model: sa.SAModel, distance: Array, layout: Layout,
+                    shift: Array | None = None):
     """Scalar chain blocks for the SA row, unknown ``rho nu_hat``, ``(L, n_lines, 1, 1)``.
 
     Across a face with outward mass flux ``m`` and diffusion ``d = kappa
     |S|^2 / V``, a row gains ``(max(m, 0) + d) / rho`` on its diagonal and
     ``-(max(-m, 0) + d) / rho_nb`` toward its neighbour; the destruction
     derivative ``2 c_w1 f_w nu_inf nu_hat / d_wall^2`` (``f_w`` frozen, no
-    production) and the mean flow's ``V/dt`` complete the diagonal.
+    production), the mean flow's ``V/dt`` and a physical time step's ``shift``
+    complete the diagonal.
     """
     grid = atlas.grid
     dim, nv = grid.dim, grid.components
@@ -271,6 +277,8 @@ def sa_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: Atl
     f_w = sa.f_w(sa.r_of(nu_hat * nu_inf, s_t, distance, c), c)
     destruction = jnp.where(nu_hat > 0.0, 2.0 * c.c_w1 * f_w * nu_inf * nu_hat / distance**2, 0.0)
     diag = diag + destruction * grid.volume + cell_wave_speed_sum(lambdas) / cfl
+    if shift is not None:
+        diag = diag + shift
 
     d_chain = jnp.where(layout.valid, layout.gather(diag), 1.0)
     rho_chain = layout.gather(rho)
@@ -295,12 +303,13 @@ def line_implicit_j(atlas: Atlas, gamma: float, viscosity=None, model=None, dist
     layout = chain_layout(atlas)
     n_flow = Rows(atlas.components).n_flow
 
-    def prepare(U: Array, lambdas: tuple[Array, ...], cfl: Array):
-        solve_flow = chain_solver(*flow_chain_blocks(U[:n_flow], lambdas, cfl, atlas, gamma, layout), layout)
+    def prepare(U: Array, lambdas: tuple[Array, ...], cfl: Array, shift: Array | None = None):
+        solve_flow = chain_solver(*flow_chain_blocks(U[:n_flow], lambdas, cfl, atlas, gamma, layout, shift),
+                                  layout)
         if U.shape[0] == n_flow:
             return solve_flow
         solve_sa = chain_solver(*sa_chain_blocks(U, lambdas, cfl, atlas, gamma, viscosity,
-                                                 model, distance, layout), layout)
+                                                 model, distance, layout, shift), layout)
         return lambda r: jnp.concatenate([solve_flow(r[:n_flow]), solve_sa(r[n_flow:])], axis=0)
 
     return prepare
