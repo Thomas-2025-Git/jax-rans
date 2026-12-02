@@ -52,11 +52,13 @@ def initial_state(
     )
 
 
-def relax(dU: Array, U: Array, gamma: float, fraction: float | None, dim: int = 2) -> tuple[Array, Array]:
+def relax(dU: Array, U: Array, gamma: float, fraction: float | None, dim: int = 2,
+          floors: tuple[float, ...] | None = None) -> tuple[Array, Array]:
     """Scale ``dU`` by one global factor so no cell's density or pressure moves
-    by more than ``fraction`` of itself, nor ``nu~`` by more than ``fraction``
-    of ``max(|nu~|, nu_inf)`` (``nu_hat`` is stored over ``nu_inf``, so the
-    floor is 1). Returns ``(omega dU, omega)``; ``omega = 1`` when ``fraction``
+    by more than ``fraction`` of itself, nor a turbulence row ``phi`` by more
+    than ``fraction`` of ``max(|phi|, floor)``, ``floors`` the model's per row
+    (``TurbulenceModel.relax_floors``; default 1 each: Spalart-Allmaras's
+    ``nu_hat`` is stored over ``nu_inf``, so its floor is ``nu_inf``). Returns ``(omega dU, omega)``; ``omega = 1`` when ``fraction``
     is ``None``, and the update is then returned untouched.
 
     The pressure change is linearized, ``dp = (gamma - 1)(dE - V.d(rho V) +
@@ -73,13 +75,32 @@ def relax(dU: Array, U: Array, gamma: float, fraction: float | None, dim: int = 
         d_e = d_e - velocity[k] * dU[1 + k]
     d_p = (gamma - 1.0) * (d_e + 0.5 * dot(velocity, velocity) * d_rho)
     ratios = [jnp.abs(d_rho) / rho, jnp.abs(d_p) / p]
-    if U.shape[0] > rows.n_flow:
-        nu_hat = U[rows.nu] / rho
-        d_nu_hat = (dU[rows.nu] - nu_hat * d_rho) / rho
-        ratios.append(jnp.abs(d_nu_hat) / jnp.maximum(jnp.abs(nu_hat), 1.0))
+    for k in range(rows.n_flow, U.shape[0]):
+        phi = U[k] / rho
+        d_phi = (dU[k] - phi * d_rho) / rho
+        floor = 1.0 if floors is None else floors[k - rows.n_flow]
+        ratios.append(jnp.abs(d_phi) / jnp.maximum(jnp.abs(phi), floor))
     worst = jnp.max(jnp.stack([jnp.max(r) for r in ratios]))
     omega = jnp.minimum(one, fraction / jnp.maximum(worst, 1e-300))
     return omega * dU, omega
+
+
+POSITIVE_DECREASE = 0.5
+"""Largest fraction of itself a positive turbulence row may lose in one step."""
+
+
+def keep_positive(candidate: Array, U: Array, dim: int, positive: tuple[bool, ...]) -> Array:
+    """``candidate`` with every positive turbulence row (``rho phi``) kept
+    above ``1 - POSITIVE_DECREASE`` of its value in ``U``, cell by cell. A
+    Newton step overshoots where a row falls by decades over a few cells
+    (``omega`` off a wall); bounding the whole update by its worst cell
+    (``relax``) would stall the march, and a negative value has no meaning in
+    the model. Rows that are already not positive are left alone."""
+    n_flow = Rows(dim).n_flow
+    rows = [candidate[k] if not positive[k - n_flow] else
+            jnp.where(U[k] > 0.0, jnp.maximum(candidate[k], (1.0 - POSITIVE_DECREASE) * U[k]), candidate[k])
+            for k in range(n_flow, U.shape[0])]
+    return jnp.concatenate([candidate[:n_flow], jnp.stack(rows)], axis=0)
 
 
 def make_newton_step(
@@ -97,6 +118,7 @@ def make_newton_step(
         operator.atlas, gamma, operator.viscosity, operator.model, operator.distance
     )
     exact_jacobian = jacobian_operator is None
+    positive = operator.model.positive if operator.model is not None and any(operator.model.positive) else None
     jacobian_source = operator if exact_jacobian else jacobian_operator
 
     def step(state: ImplicitState) -> tuple[ImplicitState, Array]:
@@ -132,7 +154,8 @@ def make_newton_step(
         )
 
         # Bound how far an accepted step may go (ImplicitConfig.max_relative_update).
-        dU, omega = relax(dU, U, gamma, config.max_relative_update, operator.components)
+        dU, omega = relax(dU, U, gamma, config.max_relative_update, operator.components,
+                          None if operator.model is None else operator.model.relax_floors)
 
         # The ramp keys off how well the linear system was solved, not the
         # residual history: a stagnated GMRES returns a null update that leaves
@@ -146,6 +169,8 @@ def make_newton_step(
         # Reject a step that leaves the physical domain or that GMRES failed to
         # solve, and resume at a lower CFL: one wasted step, not a lost run.
         candidate = U + dU
+        if positive is not None:
+            candidate = keep_positive(candidate, U, operator.components, positive)
         physical = jnp.all(is_physical(candidate, gamma, operator.components)) & jnp.all(jnp.isfinite(dU))
         accept = physical & (linear_reduction < 1.0)
 

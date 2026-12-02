@@ -130,6 +130,51 @@ def test_a_written_result_restarts_on_its_own_grid_only(tmp_path) -> None:
         read_state(tmp_path / "r", other, case.flow.gamma)
 
 
+def test_turbulence_rows_are_written_and_read_back_by_the_models_names(tmp_path) -> None:
+    """The volume fields name a model's rows and equations as the model does
+    (SA: ``NuTildeRatio``, ``Res_NuTilde``), ``ViscosityEddyRatio`` is SA's
+    ``chi f_v1``, and a restart reads the rows from the model's fields only
+    (a swept case: three velocity components)."""
+    import jax.numpy as jnp
+
+    from jaxrans.io.results import read_state, write_volume
+    from jaxrans.numerics.residual import make_residual
+    from jaxrans.physics import spalart_allmaras as sa
+    from jaxrans.physics.navier_stokes import Viscosity
+    from jaxrans.physics.turbulence_registry import turbulence_model
+    from jaxrans.post.fields import volume_fields
+
+    case = load_case(EXAMPLES / "naca0012_blunt_sa")
+    flow, grid = case.flow, case.grid()
+    model = turbulence_model(flow)
+    rng = np.random.default_rng(3)
+    U = make_residual(grid, flow, case.numerics).initial_state()
+    U = U * jnp.asarray(1.0 + 0.01 * rng.random(U.shape))
+    n_flow = U.shape[0] - 1
+    U = U.at[n_flow].multiply(jnp.asarray(100.0 * rng.random(U.shape[1:]) - 1.0))       # some nu~ < 0
+    fields = volume_fields(case, grid, U, residual=jnp.ones_like(U))
+    for block in fields:
+        assert {"NuTildeRatio", "ViscosityEddyRatio"} <= set(block)
+        assert [name for name in block if name.startswith("Res_")] == [
+            f"Res_{e}" for e in ("Density", "MomentumX", "MomentumY", "MomentumZ", "Energy", "NuTilde")]
+        chi = block["NuTildeRatio"] * flow.mu_inf * block["Density"] / np.asarray(
+            Viscosity.of(flow)(jnp.asarray(block["Temperature"])))
+        want = np.where(chi > 0, chi * chi**3 / (chi**3 + sa.SA.c_v1**3), 0.0)
+        np.testing.assert_allclose(block["ViscosityEddyRatio"], want, rtol=1e-13, atol=0.0)
+
+    write_volume(tmp_path / "volume.cgns", grid.mesh, fields, flow, "t")
+    inside = np.asarray(grid.interior)
+    back = np.asarray(read_state(tmp_path, grid, flow.gamma, model))
+    np.testing.assert_allclose(back[:, inside], np.asarray(U)[:, inside], rtol=1e-12)
+    assert read_state(tmp_path, grid, flow.gamma).shape[0] == n_flow
+
+    class Other(sa.SAModel):
+        fields = ("Missing",)
+
+    with pytest.raises(KeyError, match="no 'Missing'"):
+        read_state(tmp_path, grid, flow.gamma, Other(nu_inf=flow.mu_inf))
+
+
 @pytest.mark.parametrize("example", ["naca0012_euler", pytest.param("main_flap_sa", marks=pytest.mark.slow)])
 def test_the_largest_residual_is_placed_at_a_cell_of_the_grid(example) -> None:
     """``Res_Max_X/Y`` is the centre of a real cell: single- and multi-block canvases."""

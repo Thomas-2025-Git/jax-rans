@@ -194,9 +194,11 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     widest = n_slots
     block_iters = case.block_iters
     max_blocks = max(1, -(-numerics.max_iters // block_iters))
-    distance = make_residual(grid, flow, numerics).distance
+    operator = make_residual(grid, flow, numerics)
+    distance, model = operator.distance, operator.model
     lifted = swept_atlas(grid, flow)
-    n_var = components + 2 + (flow.turbulence is not None)
+    n_var = operator.q_inf.shape[0]                     # the mean flow's rows and the turbulence model's
+    equations = () if model is None else model.equations
     reference = case.grid_spec.force_reference()
 
     def parameters(point: Point) -> tuple[np.ndarray, float]:
@@ -246,7 +248,7 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
             point = chains[chain][position]
             q_host[s], mu_host[s] = parameters(point)
             log = RunLog(console=console, label=point.name)
-            log.start(lifted, n_var, components)
+            log.start(lifted, n_var, components, equations)
             running[s] = _Running(chain, position, continued, time.perf_counter(), log)
             if continued:
                 warm[s] = True

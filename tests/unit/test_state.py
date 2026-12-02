@@ -93,7 +93,7 @@ def test_variable_indices_are_distinct_and_cover_nvar(dim: int) -> None:
     rows = state.Rows(dim)
     indices = [state.RHO, *range(dim + 2)[rows.velocity], rows.energy]
     assert sorted(indices) == list(range(rows.n_flow))
-    assert rows.nu == rows.n_flow
+    assert rows.turbulence == slice(rows.n_flow, None)
 
 
 def test_three_dimensional_round_trip() -> None:

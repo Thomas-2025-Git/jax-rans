@@ -14,12 +14,13 @@ from pathlib import Path
 from typing import Any
 
 from ..core import constants
-from ..core.config import TURBULENCE_MODELS, ImplicitConfig, NumericsConfig
+from ..core.config import ImplicitConfig, NumericsConfig
 from ..mesh.assemble import FORMATS
 from ..mesh.block import CONDITION_KINDS
 from ..mesh.generate import Spacing
 from ..numerics.limiters import LIMITERS
 from ..numerics.riemann import FLUXES
+from ..physics.turbulence_registry import TURBULENCE_MODELS
 from ..solvers.explicit import RK_SCHEMES
 from ..solvers.preconditioners import PRECONDITIONERS
 from .domain import GRIDS

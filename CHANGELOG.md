@@ -45,6 +45,23 @@ Breaking: the output files, the command line and the temperature keys changed.
 - Plotting moved out of the library to `scripts/plotting.py`.
 - Docs reorganized: setting up a case, running cases, outputs, boundary
   conditions, good practice.
+- **Turbulence models behind an interface** (contributed by T. Zeinaty):
+  `physics.turbulence_model.TurbulenceModel` and the registry
+  `physics.turbulence_registry.TURBULENCE_MODELS` replace the code that named
+  Spalart-Allmaras in the residual, the boundary conditions, the update
+  limiter and the line preconditioner; a model now has any number of rows
+  (`core.state.Rows.turbulence`, a slice, replaces `Rows.nu`), and a wall
+  condition may read the first cell's wall distance (`boundary.Face.distance`).
+  Result fields, history columns and restarts name the rows through the model
+  (`TurbulenceModel.fields`, `equations`; SA's `NuTildeRatio` and `NuTilde`
+  unchanged), and `io.results.read_state` takes it (`model`).
+  No physics changes and no case key changes. SA results: the residual is
+  bitwise the same evaluated op by op (2D, QCR, 2.5D, 3D); compiled, to
+  6e-16 of its largest entry, and the converged flat-plate CD to 3e-14
+  (docs/dev/notes.md). API moved: `spalart_allmaras.qcr_stress` to
+  `turbulence_model.qcr_stress`, `numerics.turbulence.sa_residual` to
+  `turbulence_residual`, `preconditioners.sa_chain_blocks` to
+  `turbulence_chain_blocks`, `core.config.TURBULENCE_MODELS` to the registry.
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two

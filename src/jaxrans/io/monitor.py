@@ -29,10 +29,13 @@ import numpy as np
 from ..solvers.monitors import Monitors
 
 
-def equation_names(nvar: int, components: int) -> tuple[str, ...]:
-    """Names of the conserved equations: density, momentum, energy[, SA]."""
-    names = ["Density"] + [f"Momentum{c}" for c in "XYZ"[:components]] + ["Energy"]
-    return tuple(names + ["NuTilde"] * (nvar - len(names)))
+def equation_names(nvar: int, components: int, turbulence: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Names of the conserved equations: density, momentum, energy, then
+    ``turbulence``, the model's (``TurbulenceModel.equations``)."""
+    names = ("Density",) + tuple(f"Momentum{c}" for c in "XYZ"[:components]) + ("Energy",) + tuple(turbulence)
+    if len(names) != nvar:
+        raise ValueError(f"{nvar} equations, {len(names)} names: {names}")
+    return names
 
 
 def history_columns(equations: tuple[str, ...], dim: int) -> tuple[str, ...]:
@@ -114,8 +117,9 @@ class RunLog:
         self.say(f"grid sequencing: {what}, {atlas.cells} cells")
         self.current_level = level
 
-    def start(self, atlas, nvar: int, components: int) -> None:
-        """A grid begins (``run`` calls it before its first block)."""
+    def start(self, atlas, nvar: int, components: int, turbulence: tuple[str, ...] = ()) -> None:
+        """A grid begins (``run`` calls it before its first block);
+        ``turbulence`` names the model's equations."""
         self.offset += self.done
         self.done = 0
         self.printed_head = False
@@ -125,7 +129,7 @@ class RunLog:
         if centres.shape[1:] != np.shape(atlas.interior):
             raise ValueError(f"cell centres {centres.shape[1:]} do not match the canvas {np.shape(atlas.interior)}")
         self.centres = centres.reshape(centres.shape[0], -1)
-        columns = history_columns(equation_names(nvar, components), self.centres.shape[0])
+        columns = history_columns(equation_names(nvar, components, turbulence), self.centres.shape[0])
         if self.columns is None and self.directory is not None:
             write_history_csv(self.directory / "history.csv", columns, np.zeros((0, len(columns))))
         self.columns = columns

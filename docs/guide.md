@@ -199,8 +199,9 @@ sweep.write("results/naca0012_polar")
 ```
 
 `run(case, grid, initial=previous.U)` starts a run from a solution on the
-same grid; `jaxrans.io.results.read_state(RESULT_DIR, grid, gamma)` reads one
-from a result folder.
+same grid; `jaxrans.io.results.read_state(RESULT_DIR, grid, gamma, model)` reads one
+from a result folder (`model`: `jaxrans.physics.turbulence_registry.turbulence_model(case.flow)`,
+`None` without a turbulence model).
 
 ## Examples
 

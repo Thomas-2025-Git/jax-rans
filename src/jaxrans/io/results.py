@@ -158,10 +158,13 @@ def read_volume(path: str | Path) -> list[dict[str, np.ndarray]]:
     return out
 
 
-def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
+def read_state(directory: str | Path, grid, gamma: float, model=None) -> np.ndarray:
     """The conservative state of a written result on ``grid``'s canvas, to
     restart from (``simulation.run(initial=...)``): the result must be on the
-    same grid (same blocks, shapes and nodes)."""
+    same grid (same blocks, shapes and nodes). ``model``, the case's
+    turbulence model (``physics.turbulence_registry.turbulence_model``), names
+    the fields its rows are read from (``TurbulenceModel.fields``); ``None``:
+    the mean flow only."""
     import jax.numpy as jnp
 
     zones = read_volume(Path(directory) / VOLUME)
@@ -180,8 +183,11 @@ def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
         p = zone["Pressure"]
         energy = p / (gamma - 1.0) + 0.5 * rho * sum(v * v for v in velocity)
         rows = [rho, *(rho * v for v in velocity), energy]
-        if "NuTildeRatio" in zone:
-            rows.append(rho * zone["NuTildeRatio"])
+        for name in () if model is None else model.fields:
+            if name not in zone:
+                raise KeyError(f"{directory}: block {zone['name']} has no {name!r}: not a result of this "
+                               f"turbulence model")
+            rows.append(rho * zone[name])
         blocks.append(jnp.asarray(np.stack(rows)))
     return grid.pack(blocks, 1.0)
 

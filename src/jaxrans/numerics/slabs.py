@@ -71,7 +71,7 @@ def fill_ghosts(q: Array, atlas: SlabAtlas, conditions: bc.Conditions) -> Array:
         ghosts = np.flatnonzero(stage.index != np.arange(n))
         source = stage.index[ghosts]
         copied = source < n                      # the rest take a boundary condition's value
-        values = [bc.CONDITIONS[kind](flat[:, cells], bc.Face(jnp.asarray(normal), jnp.asarray(midpoint)), conditions)
+        values = [bc.CONDITIONS[kind](flat[:, cells], bc.boundary_face(kind, cells, normal, midpoint, conditions), conditions)
                   for kind, cells, normal, midpoint in stage.conditions]       # from the stage's start, as unsplit
         new = flat.at[:, ghosts[copied]].set(flat[:, source[copied]])
         if values:
@@ -90,7 +90,8 @@ def _pieces(a, rows: int, extra: int, n: int, axis: int) -> np.ndarray:
 def slab_stencil(atlas: SlabAtlas, distance: Array | None, stencil: Callable) -> Callable[[Array], Array]:
     """``filled -> R``: ``stencil(padded, grid, centres, distance)`` (the
     residual's ``block_residual`` with its options bound) of the ghost-filled
-    canvas ``(nvar, *canvas shape)``, each device computing its slab."""
+    canvas ``(nvar, *canvas shape)``, each device computing its slab;
+    ``distance`` with one ghost layer, like the centres."""
     from jax.experimental.shard_map import shard_map
     from jax.sharding import Mesh, PartitionSpec as P
 
@@ -100,7 +101,7 @@ def slab_stencil(atlas: SlabAtlas, distance: Array | None, stencil: Callable) ->
         "volume": _pieces(grid.volume, rows, 0, n, 0),
         "faces": tuple(_pieces(f, rows, 1 if a == 0 else 0, n, 1) for a, f in enumerate(grid.faces)),
         "centres": _pieces(atlas.centres, rows, 2, n, 1),
-        "distance": None if distance is None else _pieces(distance, rows, 0, n, 0),
+        "distance": None if distance is None else _pieces(distance, rows, 2, n, 0),
     }
     leading = jax.tree_util.tree_map(lambda _: P(SPACE_AXIS), geometry)
     edge = ((0, 0), (0, 0)) + ((g, g),) * (dim - 1)

@@ -18,8 +18,9 @@ solvers/      explicit (Runge-Kutta), implicit (Newton-Krylov), krylov (GMRES),
               preconditioners (line-implicit), driver (the iteration loop, batches, GPUs),
               sensitivity (tangent derivatives of a converged solution)
 numerics/     residual, reconstruction, limiters, Riemann solvers, gradients,
-              boundary conditions, SA source terms
-physics/      Euler, Navier-Stokes and SA pointwise functions
+              boundary conditions, the turbulence rows (convection, diffusion, sources)
+physics/      Euler, Navier-Stokes and turbulence-model pointwise functions
+              (turbulence_model: the interface; turbulence_registry: the models)
 mesh/         blocks and metrics (2D and 3D), meshes (patches, bodies, wall distance),
               the atlas (all blocks packed into one array; atlas3d in 3D),
               Plot3D and CGNS readers, assembly (interfaces and patch names; assemble3d),
@@ -59,6 +60,16 @@ the registry, and if it needs a new case key, add one line to
 | grid sources, `case/domain.py` | `o_grid`, `c_grid`, `file` |
 | boundary conditions, `numerics/boundary.py` | `slip_wall`, `no_slip_wall`, `symmetry`, `far_field`, `inflow_total`, `outflow_static` |
 | far-field models, `numerics/boundary.py` | `freestream` (default), `point_vortex` |
+| turbulence models, `physics/turbulence_registry.py` | `sa_noft2`, `sa_noft2_qcr` |
+
+A turbulence model is a subclass of `physics.turbulence_model.TurbulenceModel`:
+its rows after the mean flow (`core.state.Rows.turbulence`), their far-field
+values and wall ghosts, the eddy viscosity, and per row a diffusion
+coefficient, a source and the source's diagonal derivative for the line
+preconditioner, and the names its rows and equations take in result files and
+the history. Each method is pointwise, of a `Local` state, so the numerics
+evaluate it at cells and at faces, in 2D and 3D; nothing outside `physics/`
+names a model.
 
 The reasons behind the defaults, and the alternatives that were tried and
 dropped, are in the [design notes](dev/notes.md). Read them before changing
@@ -72,7 +83,7 @@ JAX_PLATFORMS=cpu python -m pytest tests -q -m slow         # manufactured solut
 ```
 
 - `tests/unit/`: each piece on its own (fluxes, limiters, boundary
-  conditions, grid generation and readers, viscous terms, SA terms, GMRES,
+  conditions, grid generation and readers, viscous terms, SA terms, the turbulence-model interface, GMRES,
   preconditioners, the driver, the schema).
 - `tests/verification/`: metric identities, freestream preservation, the
   implicit path, the Navier-Stokes manufactured solution, batched sweeps

@@ -16,6 +16,8 @@ import numpy as np
 import pytest
 
 from jaxrans.physics import spalart_allmaras as sa
+from jaxrans.physics.turbulence_model import qcr_stress
+from jaxrans.physics.turbulence_registry import turbulence_model
 
 C = sa.SA
 
@@ -158,8 +160,8 @@ def test_qcr_vanishes_without_rotation_and_is_symmetric() -> None:
     rng = np.random.default_rng(0)
     g = rng.standard_normal((3, 3, 5))
     symmetric = 0.5 * (g + np.swapaxes(g, 0, 1))
-    np.testing.assert_allclose(sa.qcr_stress(jnp.asarray(symmetric), 2.0, 0.3), 0.0, atol=1e-15)
-    extra = np.asarray(sa.qcr_stress(jnp.asarray(g), 2.0, 0.3))
+    np.testing.assert_allclose(qcr_stress(jnp.asarray(symmetric), 2.0, 0.3), 0.0, atol=1e-15)
+    extra = np.asarray(qcr_stress(jnp.asarray(g), 2.0, 0.3))
     np.testing.assert_allclose(extra, np.swapaxes(extra, 0, 1), atol=1e-14)
     np.testing.assert_allclose(np.trace(extra), 0.0, atol=1e-14)
 
@@ -172,7 +174,7 @@ def test_qcr_in_simple_shear_gives_the_normal_stress_anisotropy() -> None:
     for dim in (2, 3):
         g = np.zeros((dim, dim, 1))
         g[0, 1] = shear
-        extra = np.asarray(sa.qcr_stress(jnp.asarray(g), mu_t, c))[..., 0]
+        extra = np.asarray(qcr_stress(jnp.asarray(g), mu_t, c))[..., 0]
         want = np.zeros((dim, dim))
         want[0, 0], want[1, 1] = -2.0 * c * mu_t * shear, 2.0 * c * mu_t * shear
         np.testing.assert_allclose(extra, want, atol=1e-14)
@@ -181,8 +183,9 @@ def test_qcr_in_simple_shear_gives_the_normal_stress_anisotropy() -> None:
 def test_the_qcr_model_sets_its_constant() -> None:
     from jaxrans.core.config import FlowConditions
 
-    plain = sa.SAModel.of(FlowConditions(0.5, 2.0, 1e6, turbulence="sa_noft2"))
-    qcr = sa.SAModel.of(FlowConditions(0.5, 2.0, 1e6, turbulence="sa_noft2_qcr"))
+    plain = turbulence_model(FlowConditions(0.5, 2.0, 1e6, turbulence="sa_noft2"))
+    qcr = turbulence_model(FlowConditions(0.5, 2.0, 1e6, turbulence="sa_noft2_qcr"))
+    assert isinstance(plain, sa.SAModel) and isinstance(qcr, sa.SAModel)
     assert plain.c_cr1 == 0.0 and qcr.c_cr1 == 0.3
 
 

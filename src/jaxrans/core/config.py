@@ -12,16 +12,13 @@ import numpy as np
 from . import constants
 
 
-TURBULENCE_MODELS: tuple[str, ...] = ("sa_noft2", "sa_noft2_qcr")
-"""Spalart-Allmaras without the ft2 term, with SA-neg, and the same with the
-quadratic constitutive relation QCR2000 (physics/spalart_allmaras.py)."""
-
-
 @dataclass(frozen=True)
 class FlowConditions:
     """Freestream and gas, nondimensional (constants.py). ``reynolds=None`` is
     inviscid; ``sutherland_ratio`` is ``S / T_inf`` (``None``: constant
-    viscosity); ``nu_tilde_ratio`` is ``nu~_inf / nu_inf``.
+    viscosity); ``turbulence`` keys ``physics.turbulence_registry.TURBULENCE_MODELS``
+    (checked there, where the model is built); ``nu_tilde_ratio`` is
+    Spalart-Allmaras's ``nu~_inf / nu_inf``.
 
     ``sweep_deg`` makes a 2D grid an infinite swept wing (2.5D): the grid is the
     section normal to the sweep line, ``alpha`` is streamwise, and the velocity
@@ -60,12 +57,8 @@ class FlowConditions:
                 raise ValueError("sutherland_ratio given for an inviscid case")
             if not self.sutherland_ratio > 0.0:
                 raise ValueError(f"sutherland_ratio must be positive, got {self.sutherland_ratio}")
-        if self.turbulence is not None:
-            if self.turbulence not in TURBULENCE_MODELS:
-                raise ValueError(f"turbulence must be one of {TURBULENCE_MODELS}, "
-                                 f"got {self.turbulence!r}")
-            if self.reynolds is None:
-                raise ValueError("a turbulence model needs a Reynolds number")
+        if self.turbulence is not None and self.reynolds is None:
+            raise ValueError("a turbulence model needs a Reynolds number")
         if not self.nu_tilde_ratio > 0.0:
             raise ValueError(f"nu_tilde_ratio must be positive, got {self.nu_tilde_ratio}")
         if abs(self.alpha_deg) > 90.0:

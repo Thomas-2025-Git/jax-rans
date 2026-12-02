@@ -29,7 +29,7 @@ from jaxrans.physics import spalart_allmaras as sa
 from jaxrans.physics.navier_stokes import Viscosity
 from jaxrans.solvers.explicit import initial_state
 
-NVAR_RANS, P_NU, RHO_NU = 5, 4, 4     # 2D: Rows(2).nu
+NVAR_RANS, P_NU, RHO_NU = 5, 4, 4     # 2D: the first of Rows(2).turbulence
 
 GRIDS = Path(__file__).resolve().parents[2] / "data" / "grids"
 
@@ -136,8 +136,9 @@ def test_the_sa_line_preconditioner_inverts_its_own_blocks() -> None:
     cfl = jnp.asarray(20.0)
     lambdas = op.wave_speeds(U)
     layout = pre.ChainLayout(atlas)
-    lower, diag, upper = (np.asarray(a) for a in pre.sa_chain_blocks(
-        U, lambdas, cfl, atlas, fl.gamma, op.viscosity, op.model, op.distance, layout))
+    (blocks,) = pre.turbulence_chain_blocks(
+        U, lambdas, cfl, atlas, fl.gamma, op.viscosity, op.model, op.distance, layout)
+    lower, diag, upper = (np.asarray(a) for a in blocks)
     r = rng.standard_normal((5,) + atlas.shape)
     z = np.asarray(pre.get_preconditioner("line_j")(
         atlas, fl.gamma, op.viscosity, op.model, op.distance)(U, lambdas, cfl)(jnp.asarray(r)))

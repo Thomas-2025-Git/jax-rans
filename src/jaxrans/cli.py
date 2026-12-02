@@ -192,9 +192,10 @@ def _run(args, case, grid, out: Path, console) -> int:
     initial = None
     if args.restart is not None:
         from .io.results import read_state
+        from .physics.turbulence_registry import turbulence_model
 
         try:
-            initial = read_state(args.restart, grid, case.flow.gamma)
+            initial = read_state(args.restart, grid, case.flow.gamma, turbulence_model(case.flow))
         except (FileNotFoundError, KeyError, ValueError) as error:
             print(f"error: --restart: {error}", file=sys.stderr)
             return 2

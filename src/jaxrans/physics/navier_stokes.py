@@ -96,7 +96,7 @@ def viscous_flux(
     gradient ``grad_v[a, b] = d v_a / d x_b`` ``(d, d, ...)``, the temperature
     gradient ``(d, ...)``, the area vector ``s (d, ...)``, and effective ``mu``
     and ``k``; ``extra`` ``(d, d, ...)`` is added to the stress (a turbulence
-    model's nonlinear part, ``spalart_allmaras.qcr_stress``)."""
+    model's nonlinear part, ``turbulence_model.qcr_stress``)."""
     dim = s.shape[0]
     div = grad_v[0, 0]
     for a in range(1, dim):

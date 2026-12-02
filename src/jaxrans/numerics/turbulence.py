@@ -1,25 +1,33 @@
-"""Discretization of the Spalart-Allmaras equation: the fifth residual row.
+"""Discretization of a turbulence model's equations: the residual rows after
+the mean flow.
 
-Works on the primitive state with one ghost layer, ``(d+3, *(shape+2))``,
-whose last row is ``nu_hat = nu~ / nu_inf`` (core/state.py), and returns that
-row's residual, scaled likewise. In finite-volume form, for cell ``c`` of
-volume ``V`` (an area in 2D),
+Works on the primitive state with one ghost layer, ``(d+2+n, *(shape+2))``,
+whose last ``n`` rows are the model's ``phi`` (core/state.py,
+physics/turbulence_model.py), and returns those rows' residual, scaled
+likewise. In finite-volume form, for cell ``c`` of volume ``V`` (an area in
+2D) and row ``r``,
 
-    R_c = sum_f [ mdot_f nu_hat_up  -  (mu + rho nu~ f_n)_f / sigma  grad(nu_hat)_f . S_f ]
-          - V rho [ P - D + (c_b2 / sigma) |grad nu~|^2 ] / nu_inf
+    R_c = sum_f [ mdot_f phi_up  -  D_r,f  grad(phi_r)_f . S_f ]  -  V S_r
+
+with the model's diffusion coefficients ``D`` and sources ``S`` (for
+Spalart-Allmaras, ``(mu + rho nu~ f_n) / sigma`` and
+``rho [P - D + (c_b2 / sigma) |grad nu~|^2] / nu_inf``).
 
 * **Convection**, first-order upwind on the mean flow's numerical mass flux
   ``mdot_f`` (row 0 of the Riemann flux), the standard choice for the
-  turbulence variable: it keeps ``nu~`` bounded, and transport of ``rho nu~``
+  turbulence variables: it keeps them bounded, and transport of ``rho phi``
   stays conservative because the same mass flux carries the mean flow.
 * **Diffusion**, through the face gradients the viscous flux already uses, with
-  the coefficient at the face from face-averaged ``rho``, ``nu~`` and ``T``.
-* **Source**, at the cell: ``P``, ``D`` from physics/spalart_allmaras.py with
-  the vorticity and ``grad nu~`` from Green-Gauss over face-averaged values.
+  the coefficient at the face from the face-averaged state.
+* **Source**, at the cell, with the velocity and ``phi`` gradients from
+  Green-Gauss over face-averaged values.
 
-On the wall the ghost ``nu_hat`` is the negative of the cell's
-(numerics/boundary.py), so the face value is exactly zero, as is the
-face eddy viscosity built from it.
+The model is evaluated pointwise, at faces as at cells
+(``turbulence_model.Local``): a face's wall distance is the mean of its two
+cells', the wall distance carrying one ghost layer like the state (partner
+cells across interfaces, the cell itself across a boundary). On a wall the ghost of an odd
+row is the negative of the cell's (numerics/boundary.py), so the face value
+is exactly zero, as is the face eddy viscosity built from it.
 """
 
 from __future__ import annotations
@@ -31,8 +39,8 @@ from ..core import constants
 from ..core.state import RHO, Rows, dot
 from ..mesh.block import Grid
 from ..physics import navier_stokes
-from ..physics import spalart_allmaras as sa
 from ..physics.navier_stokes import Viscosity
+from ..physics.turbulence_model import Local, TurbulenceModel, vorticity_magnitude  # noqa: F401
 
 
 def interior_index(p1: Array, dim: int, axis: int | None = None, offset: int = 1) -> tuple:
@@ -75,80 +83,84 @@ def green_gauss(phi_faces: tuple[Array, ...], grid: Grid) -> Array:
                       for c in range(grid.components)])
 
 
+def local_state(q: Array, viscosity: Viscosity, gamma: float, components: int, grad_v: Array | None = None,
+                grad_phi: Array | None = None, distance: Array | None = None) -> Local:
+    """What a model is evaluated at, from a primitive state ``(d+2+n, ...)``."""
+    mu = viscosity(navier_stokes.temperature(q, gamma, components))
+    return Local(q[RHO], q[Rows(components).turbulence], mu, grad_v, grad_phi, distance)
+
+
+def face_distances(distance: Array | None, dim: int) -> tuple[Array | None, ...]:
+    """The wall distance on every face family, from the cells' with one ghost
+    layer, ``shape + 2``."""
+    return (None,) * dim if distance is None else face_averages(distance, dim)
+
+
 def face_eddy_viscosity(
-    p1: Array, viscosity: Viscosity, gamma: float, model: sa.SAModel, dim: int, components: int | None = None
+    p1: Array, viscosity: Viscosity, gamma: float, model: TurbulenceModel, dim: int,
+    components: int | None = None, grads: tuple[Array, ...] | None = None, distance: Array | None = None,
 ) -> tuple[Array, ...]:
-    """``mu_t`` on every face family from face-averaged ``rho``, ``nu~``, ``T``;
-    ``dim`` index axes, ``components`` velocity rows (default ``dim``)."""
+    """``mu_t`` on every face family from the face-averaged state; ``dim``
+    index axes, ``components`` velocity rows (default ``dim``). ``grads``
+    (``gradients.face_gradients`` of velocity, temperature and ``phi``) and
+    the wall ``distance`` (one ghost layer) are for the models that use them."""
     nv = dim if components is None else components
-    nu = Rows(nv).nu
+    all_grads = (None,) * dim if grads is None else grads
 
-    def at(face):
-        T = navier_stokes.temperature(face, gamma, nv)
-        return model.eddy_viscosity(face[RHO], face[nu], viscosity(T))
+    def at(face, G, d):
+        if G is None:
+            return model.eddy_viscosity(local_state(face, viscosity, gamma, nv, distance=d))
+        return model.eddy_viscosity(local_state(face, viscosity, gamma, nv, G[:, :nv], G[:, nv + 1:], d))
 
-    return tuple(at(face) for face in face_averages(p1, dim))
+    return tuple(at(face, G, d) for face, G, d
+                 in zip(face_averages(p1, dim), all_grads, face_distances(distance, dim)))
 
 
-def vorticity_magnitude(g: Array) -> Array:
-    """``|curl V|`` (``|dv/dx - du/dy|`` in 2D) from ``g[b, a] = d v_a / d x_b``."""
-    if g.shape[0] == 2:
-        return jnp.abs(g[0, 1] - g[1, 0])
-    curl = jnp.stack([g[1, 2] - g[2, 1], g[2, 0] - g[0, 2], g[0, 1] - g[1, 0]])
-    # sqrt has an infinite derivative at 0, and a freestream start has zero
-    # vorticity in most cells: inf * 0 = NaN in every JVP (ONERA M6, case 2308:
-    # every Newton step rejected). Derivative 0 there, as jnp.abs's in 2D.
-    square = dot(curl, curl)
-    positive = square > 0.0
-    return jnp.where(positive, jnp.sqrt(jnp.where(positive, square, 1.0)), 0.0)
+def velocity_gradient(p1: Array, grid: Grid) -> Array:
+    """``g[b, a] = d v_a / d x_b`` per cell, by Green-Gauss over face-averaged velocities."""
+    velocity = p1[Rows(grid.components).velocity]
+    return green_gauss(face_averages(velocity, grid.dim), grid)
 
 
 def vorticity(p1: Array, grid: Grid) -> Array:
-    """Vorticity magnitude per cell, by Green-Gauss over face-averaged velocities."""
-    velocity = p1[Rows(grid.components).velocity]
-    return vorticity_magnitude(green_gauss(face_averages(velocity, grid.dim), grid))
+    """Vorticity magnitude per cell."""
+    return vorticity_magnitude(velocity_gradient(p1, grid))
 
 
-def sa_residual(
+def turbulence_residual(
     p1: Array,
     mass: tuple[Array, ...],
-    grad_nu: tuple[Array, ...],
+    grads: tuple[Array, ...],
+    mu_t: tuple[Array, ...],
     grid: Grid,
     viscosity: Viscosity,
     gamma: float,
-    model: sa.SAModel,
+    model: TurbulenceModel,
     distance: Array,
 ) -> Array:
-    """The scaled SA residual row, ``shape``, from ``p1`` (one ghost layer),
-    every face's mass flux and ``grad nu_hat`` ``(d, *face shape)``, and the
-    wall distance."""
-    c, nu_inf, dim, nv = model.constants, model.nu_inf, grid.dim, grid.components
-    nu_row = Rows(nv).nu
-    nu_hat = p1[nu_row]
+    """The model's residual rows, ``(n, *shape)``, from ``p1`` (one ghost
+    layer), every face's mass flux, face gradients ``(d, d+1+n, *face shape)``
+    (velocity, temperature, ``phi``) and eddy viscosity, and the wall distance
+    with one ghost layer."""
+    dim, nv = grid.dim, grid.components
+    phi = p1[Rows(nv).turbulence]
 
-    def face_flux(a, mass_f, face, grad, s):
-        left = nu_hat[interior_index(nu_hat, dim, a, 0)]
-        right = nu_hat[interior_index(nu_hat, dim, a, 1)]
+    def face_flux(a, mass_f, face, G, eddy, s, d):
+        left = phi[interior_index(phi, dim, a, 0)]
+        right = phi[interior_index(phi, dim, a, 1)]
         upwind = jnp.where(mass_f > 0.0, left, right)
-        mu = viscosity(navier_stokes.temperature(face, gamma, nv))
-        coefficient = sa.diffusion_coefficient(face[RHO], face[nu_row] * nu_inf, mu, c)
-        return mass_f * upwind - coefficient * dot(grad, s)
+        coefficient = model.diffusion(local_state(face, viscosity, gamma, nv, G[:, :nv], G[:, nv + 1:], d), eddy)
+        normal = jnp.stack([dot(G[:, nv + 1 + r], s) for r in range(model.n_rows)])
+        return mass_f * upwind - coefficient * normal
 
-    fluxes = tuple(face_flux(a, m, face, g, s) for a, (m, face, g, s)
-                   in enumerate(zip(mass, face_averages(p1, dim), grad_nu, grid.faces)))
+    fluxes = tuple(face_flux(a, *terms) for a, terms in enumerate(zip(
+        mass, face_averages(p1, dim), grads, mu_t, grid.faces, face_distances(distance, dim))))
 
     cell = p1[interior_index(p1, dim)]
-    rho = cell[RHO]
-    mu = viscosity(navier_stokes.temperature(cell, gamma, nv))
-    production, destruction = sa.source(
-        cell[nu_row] * nu_inf, mu / rho, vorticity(p1, grid), distance, c
-    )
-    grad = green_gauss(face_averages(nu_hat, dim), grid)
-    # Everything divided by nu_inf, the scale of the stored variable; the
-    # gradient term carries nu_inf^2 / nu_inf.
-    source = rho * ((production - destruction) / nu_inf
-                    + c.c_b2 / c.sigma * nu_inf * dot(grad, grad))
-    return divergence(fluxes) - source * grid.volume
+    grad_phi = green_gauss(face_averages(phi, dim), grid)
+    at = local_state(cell, viscosity, gamma, nv, velocity_gradient(p1, grid), grad_phi,
+                     distance[interior_index(distance, dim)])
+    return divergence(fluxes) - model.source(at) * grid.volume
 
 
 def turbulent_conductivity(mu_t: Array, gamma: float) -> Array:

@@ -12,9 +12,10 @@ and the pseudo-time term adds ``V/dt = sum_f lambda_f / CFL`` to the diagonal.
 ``line_j`` keeps the off-diagonal blocks along the atlas's line chains (cells
 linked along each block's wall-normal index, ``j`` in 2D, continued through a
 block's own cut: the C-grid wake) and solves each chain exactly,
-block-tridiagonal; the other couplings are left to the Krylov iteration. The SA row is solved on
-scalar chains of its own (upwind convection, thin-layer diffusion, the
-destruction derivative). Mavriplis, AIAA J. 37 (1999).
+block-tridiagonal; the other couplings are left to the Krylov iteration. Each
+turbulence row is solved on scalar chains of its own (upwind convection,
+thin-layer diffusion, the model's destruction derivative). Mavriplis, AIAA
+J. 37 (1999).
 """
 
 from __future__ import annotations
@@ -31,8 +32,8 @@ from ..mesh.atlas import Atlas
 from ..numerics import turbulence
 from ..numerics.slabs import SlabAtlas
 from ..numerics.residual import lower_upper, cell_wave_speed_sum, primitive_from_conservative
-from ..physics import euler, navier_stokes
-from ..physics import spalart_allmaras as sa
+from ..physics import euler
+from ..physics.turbulence_model import TurbulenceModel
 
 
 def families(fields: tuple[Array, ...]) -> Array:
@@ -232,66 +233,67 @@ def flow_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: A
     return lower, diag, upper
 
 
-def sa_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: Atlas,
-                    gamma: float, viscosity, model: sa.SAModel, distance: Array, layout: Layout):
-    """Scalar chain blocks for the SA row, unknown ``rho nu_hat``, ``(L, n_lines, 1, 1)``.
+def turbulence_chain_blocks(U: Array, lambdas: tuple[Array, ...], cfl: Array, atlas: Atlas,
+                            gamma: float, viscosity, model: TurbulenceModel, distance: Array, layout: Layout):
+    """Scalar chain blocks for every turbulence row, unknown ``rho phi_r``:
+    one ``(lower, diag, upper)``, each ``(L, n_lines, 1, 1)``, per row.
 
-    Across a face with outward mass flux ``m`` and diffusion ``d = kappa
-    |S|^2 / V``, a row gains ``(max(m, 0) + d) / rho`` on its diagonal and
-    ``-(max(-m, 0) + d) / rho_nb`` toward its neighbour; the destruction
-    derivative ``2 c_w1 f_w nu_inf nu_hat / d_wall^2`` (``f_w`` frozen, no
-    production) and the mean flow's ``V/dt`` complete the diagonal.
+    Across a face with outward mass flux ``m`` and diffusion ``d = D_r
+    |S|^2 / V`` (``D_r`` the model's coefficient), a row gains ``(max(m, 0) +
+    d) / rho`` on its diagonal and ``-(max(-m, 0) + d) / rho_nb`` toward its
+    neighbour; the model's source derivative (destruction only,
+    ``TurbulenceModel.source_diagonal``) and the mean flow's ``V/dt``
+    complete the diagonal. The rows are independent: their coupling to each
+    other and to the mean flow is left to the Krylov iteration.
     """
     grid = atlas.grid
     dim, nv = grid.dim, grid.components
     rows = Rows(nv)
-    c, nu_inf = model.constants, model.nu_inf
     q = primitive_from_conservative(U, gamma, nv)
     q_faces = atlas.face_averages(q)
 
     def face_terms(qf, s, vol):
-        mu = viscosity(navier_stokes.temperature(qf, gamma, nv))
-        kappa = sa.diffusion_coefficient(qf[RHO], qf[rows.nu] * nu_inf, mu, c)
+        at = turbulence.local_state(qf, viscosity, gamma, nv)
+        kappa = model.diffusion(at, model.eddy_viscosity(at))
         return qf[RHO] * dot(qf[rows.velocity], s), kappa * dot(s, s) / vol
 
     terms = [face_terms(qf, s, vol) for qf, s, vol
              in zip(q_faces, grid.faces, atlas.face_averages(grid.volume))]
     rho = q[RHO]
-    diag = None
-    for a, (m_f, d_f) in enumerate(terms):
-        out_lo, out_hi = lower_upper(jnp.maximum(m_f, 0.0) + d_f, a - dim)
-        in_lo, in_hi = lower_upper(jnp.maximum(-m_f, 0.0) + d_f, a - dim)
-        diag = out_hi + in_lo if diag is None else diag + out_hi + in_lo
-    diag = diag / rho
-
-    nu_hat = q[rows.nu]
     g = turbulence.green_gauss(tuple(qf[rows.velocity] for qf in q_faces), grid)
-    nu = viscosity(navier_stokes.temperature(q, gamma, nv)) / rho
-    s_t = sa.s_tilde(turbulence.vorticity_magnitude(g), nu_hat * nu_inf, nu, distance, c)
-    f_w = sa.f_w(sa.r_of(nu_hat * nu_inf, s_t, distance, c), c)
-    destruction = jnp.where(nu_hat > 0.0, 2.0 * c.c_w1 * f_w * nu_inf * nu_hat / distance**2, 0.0)
-    diag = diag + destruction * grid.volume + cell_wave_speed_sum(lambdas) / cfl
-
-    d_chain = jnp.where(layout.valid, layout.gather(diag), 1.0)
+    destruction = model.source_diagonal(turbulence.local_state(q, viscosity, gamma, nv, g, None, distance))
     rho_chain = layout.gather(rho)
-    m, dj = tuple(t[0] for t in terms), tuple(t[1] for t in terms)
-
-    def coupling(side, sign, rho_nb):
-        block = -(jnp.maximum(-sign * layout.faces(m, side), 0.0) + layout.faces(dj, side)) / rho_nb
-        return jnp.where(sign != 0, block, 0.0).T[:, :, None, None]
-
     above = jnp.concatenate([rho_chain[:, 1:], rho_chain[:, -1:]], axis=1)
-    upper = coupling("up", layout.up_sign, above)
-    below_blocks = coupling("down", layout.down_sign, rho_chain)
-    lower = jnp.concatenate([jnp.zeros_like(below_blocks[:1]), below_blocks[:-1]], axis=0)
-    return lower, d_chain.T[:, :, None, None], upper
+    m = tuple(t[0] for t in terms)
+
+    def row_blocks(r: int):
+        diag = None
+        for a, (m_f, d_f) in enumerate(terms):
+            out_lo, out_hi = lower_upper(jnp.maximum(m_f, 0.0) + d_f[r], a - dim)
+            in_lo, in_hi = lower_upper(jnp.maximum(-m_f, 0.0) + d_f[r], a - dim)
+            diag = out_hi + in_lo if diag is None else diag + out_hi + in_lo
+        diag = diag / rho
+        diag = diag + destruction[r] * grid.volume + cell_wave_speed_sum(lambdas) / cfl
+        d_chain = jnp.where(layout.valid, layout.gather(diag), 1.0)
+        dj = tuple(t[1][r] for t in terms)
+
+        def coupling(side, sign, rho_nb):
+            block = -(jnp.maximum(-sign * layout.faces(m, side), 0.0) + layout.faces(dj, side)) / rho_nb
+            return jnp.where(sign != 0, block, 0.0).T[:, :, None, None]
+
+        upper = coupling("up", layout.up_sign, above)
+        below_blocks = coupling("down", layout.down_sign, rho_chain)
+        lower = jnp.concatenate([jnp.zeros_like(below_blocks[:1]), below_blocks[:-1]], axis=0)
+        return lower, d_chain.T[:, :, None, None], upper
+
+    return tuple(row_blocks(r) for r in range(model.n_rows))
 
 
 @register_preconditioner("line_j")
 def line_implicit_j(atlas: Atlas, gamma: float, viscosity=None, model=None, distance=None) -> Preconditioner:
-    """Exact block-tridiagonal solves along the line chains; the SA row on its
-    own scalar chains, its coupling to the mean flow left to the Krylov
-    iteration."""
+    """Exact block-tridiagonal solves along the line chains; every turbulence
+    row on its own scalar chains, its coupling to the mean flow and to the
+    other rows left to the Krylov iteration."""
     layout = chain_layout(atlas)
     n_flow = Rows(atlas.components).n_flow
 
@@ -299,8 +301,9 @@ def line_implicit_j(atlas: Atlas, gamma: float, viscosity=None, model=None, dist
         solve_flow = chain_solver(*flow_chain_blocks(U[:n_flow], lambdas, cfl, atlas, gamma, layout), layout)
         if U.shape[0] == n_flow:
             return solve_flow
-        solve_sa = chain_solver(*sa_chain_blocks(U, lambdas, cfl, atlas, gamma, viscosity,
-                                                 model, distance, layout), layout)
-        return lambda r: jnp.concatenate([solve_flow(r[:n_flow]), solve_sa(r[n_flow:])], axis=0)
+        solves = [chain_solver(*blocks, layout) for blocks in turbulence_chain_blocks(
+            U, lambdas, cfl, atlas, gamma, viscosity, model, distance, layout)]
+        return lambda r: jnp.concatenate(
+            [solve_flow(r[:n_flow])] + [solve(r[n_flow + k:n_flow + k + 1]) for k, solve in enumerate(solves)], axis=0)
 
     return prepare

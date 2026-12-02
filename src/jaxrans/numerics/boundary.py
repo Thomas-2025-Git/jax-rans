@@ -1,6 +1,7 @@
 """Boundary conditions: ghost-cell states, and the ghost fill of an atlas.
 
-Conditions act on primitive variables ``(rho, V, p[, nu_hat])``, in 2D or 3D,
+Conditions act on primitive variables ``(rho, V, p[, phi])`` (``phi`` a
+turbulence model's rows), in 2D or 3D,
 and on the 2D grid of a swept flow, where ``V`` has a spanwise third component
 and the normals a zero one (``mesh.atlas.lift_atlas``): the walls, symmetry
 and characteristic conditions then treat it as a tangential velocity.
@@ -22,15 +23,18 @@ from jax import Array
 
 from ..core.state import RHO, Rows, dot, magnitude, split, stack_primitive
 from ..mesh.atlas import Atlas
+from ..physics.turbulence_model import TurbulenceModel
 
 
 @dataclass(frozen=True)
 class Face:
     """Outward unit normals ``(components, n)`` and midpoints ``(d, n)`` of the
-    faces ghosts lie across."""
+    faces ghosts lie across; on a wall, with a turbulence model, also the wall
+    ``distance (n,)`` of the cells read (a row set on the wall needs it)."""
 
     normal: Array
     midpoint: Array
+    distance: Array | None = None
 
     @property
     def dim(self) -> int:
@@ -44,11 +48,21 @@ Reference = Callable[[Array], Array]
 @dataclass(frozen=True)
 class Conditions:
     """What the conditions need besides the cells: the freestream, the gas
-    and the far-field reference state."""
+    and the far-field reference state; with a turbulence model, the model
+    (its rows' wall ghosts) and the wall distance of every canvas cell, flat."""
 
     q_inf: Array
     gamma: float
     reference: Reference
+    model: TurbulenceModel | None = None
+    distance: Array | None = None
+
+    def wall_scalars(self, q: Array, face: Face) -> Array:
+        """Ghost of the rows after the mean flow across a wall: the model's
+        rule, odd without one (zero on the wall)."""
+        if self.model is None:
+            return -q[Rows(face.dim).n_flow:]
+        return self.model.wall_ghost(q, face.distance, self.gamma, face.dim)
 
 
 def mirror_velocity(velocity: Array, n: Array) -> Array:
@@ -67,18 +81,19 @@ def _with_scalars(flow: Array, scalars: Array) -> Array:
 def slip_wall(q: Array, face: Face, c: Conditions) -> Array:
     """Mirror image of the cell: density and pressure copied (zero normal
     gradient), velocity mirrored (zero normal velocity on the face), scalars
-    negated (zero on the wall)."""
+    by the turbulence model's wall rule (negated: zero on the wall)."""
     rho, velocity, p = split(q, face.dim)
     flow = stack_primitive(rho, mirror_velocity(velocity, face.normal), p)
-    return _with_scalars(flow, -q[Rows(face.dim).n_flow:])
+    return _with_scalars(flow, c.wall_scalars(q, face))
 
 
 def no_slip_wall(q: Array, face: Face, c: Conditions) -> Array:
     """Adiabatic no-slip wall: velocity reversed, so the face velocity is
     exactly zero; density and pressure copied, so temperature too (zero heat
-    flux); scalars negated (``nu~`` zero on the wall)."""
+    flux); scalars by the turbulence model's wall rule (``nu~`` negated: zero
+    on the wall)."""
     rho, velocity, p = split(q, face.dim)
-    return _with_scalars(stack_primitive(rho, -velocity, p), -q[Rows(face.dim).n_flow:])
+    return _with_scalars(stack_primitive(rho, -velocity, p), c.wall_scalars(q, face))
 
 
 def symmetry(q: Array, face: Face, c: Conditions) -> Array:
@@ -165,6 +180,15 @@ CONDITIONS: dict[str, Callable[[Array, Face, Conditions], Array]] = {
     "inflow_total": inflow_total,
     "outflow_static": outflow_static,
 }
+
+WALLS = ("slip_wall", "no_slip_wall")
+"""The kinds whose faces carry the wall distance."""
+
+
+def boundary_face(kind: str, source, normal, midpoint, conditions: Conditions) -> Face:
+    """The ``Face`` of one stage entry (``mesh.atlas.Stage.conditions``)."""
+    distance = conditions.distance[source] if kind in WALLS and conditions.distance is not None else None
+    return Face(jnp.asarray(normal), jnp.asarray(midpoint), distance)
 
 
 # --- Far-field reference states --------------------------------------------------
@@ -254,6 +278,17 @@ def far_field_models(dim: int) -> list[str]:
 # --- The fill -----------------------------------------------------------------------
 
 
+def copy_ghosts(field: Array, atlas: Atlas) -> Array:
+    """A canvas field of the geometry (the wall distance) with its ghosts
+    filled by the same gather stages: the partner cell's value across an
+    interface, the value of the cell read across a boundary (even)."""
+    flat = field.reshape(1, -1)
+    for stage in atlas.stages:
+        parts = [flat] + [flat[:, source] for _, source, _, _ in stage.conditions]
+        flat = jnp.concatenate(parts, axis=1)[:, stage.index]
+    return flat.reshape(field.shape)
+
+
 def fill_ghosts(q: Array, atlas: Atlas, conditions: Conditions) -> Array:
     """Every ghost cell of a primitive canvas ``(nvar, *canvas shape)``, by the
     atlas's gather stages; interior and gap cells unchanged."""
@@ -261,7 +296,7 @@ def fill_ghosts(q: Array, atlas: Atlas, conditions: Conditions) -> Array:
     for stage in atlas.stages:
         parts = [flat]
         for kind, source, normal, midpoint in stage.conditions:
-            face = Face(jnp.asarray(normal), jnp.asarray(midpoint))
+            face = boundary_face(kind, source, normal, midpoint, conditions)
             parts.append(CONDITIONS[kind](flat[:, source], face, conditions))
         flat = jnp.concatenate(parts, axis=1)[:, stage.index]
     return flat.reshape(q.shape)

@@ -7,13 +7,14 @@ Variable indexing is defined here once and nowhere else, for any dimension
     Q: (d + 2, ...)   primitive (rho, V, p)
 
 ``Rows(d)`` names the rows: density 0, velocity (momentum) ``1 .. d``,
-pressure (energy) ``d + 1``. With the Spalart-Allmaras model one more row is
-appended, ``Rows.nu = d + 2``: ``rho nu~ / nu_inf`` conservative,
-``nu~ / nu_inf`` primitive. The scaling by ``nu_inf = M / Re`` puts it at O(1)
-in the far field (3) and O(1e3) in a boundary layer instead of O(1e-8): one
-GMRES norm spans all equations, and unscaled the turbulence equation would
-vanish from it. Functions here read the flow rows only, so they accept either
-layout.
+pressure (energy) ``d + 1``. A turbulence model appends its rows,
+``Rows.turbulence`` (from ``d + 2``): ``rho phi`` conservative, ``phi``
+primitive, each ``phi`` scaled by the model (physics/turbulence_model.py).
+Spalart-Allmaras has one, ``nu~ / nu_inf``: the scaling by ``nu_inf = M / Re``
+puts it at O(1) in the far field (3) and O(1e3) in a boundary layer instead
+of O(1e-8): one GMRES norm spans all equations, and unscaled the turbulence
+equation would vanish from it. Functions here read the flow rows only, so
+they accept either layout.
 
 All quantities are nondimensional (see constants.py). Every function here is
 pure and pointwise: it takes arrays and returns arrays, knows nothing about the
@@ -59,9 +60,9 @@ class Rows:
         return self.dim + 2
 
     @property
-    def nu(self) -> int:
-        """The Spalart-Allmaras row, after the mean flow."""
-        return self.dim + 2
+    def turbulence(self) -> slice:
+        """The turbulence model's rows, after the mean flow (none: empty)."""
+        return slice(self.dim + 2, None)
 
 
 def dot(a: Array, b: Array) -> Array:

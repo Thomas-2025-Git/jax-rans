@@ -49,9 +49,9 @@ References
 * Allmaras, Johnson and Spalart, "Modifications and Clarifications for the
   Implementation of the Spalart-Allmaras Turbulence Model", ICCFD7-1902 (2012):
   SA-neg and the S~ clipping.
-* Spalart, "Strategies for turbulence modelling and simulations", Int. J. Heat
-  Fluid Flow 21 (2000) 252-263: the quadratic constitutive relation (QCR2000,
-  ``qcr_stress``), as TMR's SA-noft2-QCR2000.
+
+The quadratic constitutive relation (TMR's SA-noft2-QCR2000) is not SA's own:
+physics/turbulence_model.py.
 """
 
 from __future__ import annotations
@@ -60,6 +60,9 @@ from dataclasses import dataclass
 
 import jax.numpy as jnp
 from jax import Array
+
+from ..core.state import dot
+from .turbulence_model import Local, TurbulenceModel, vorticity_magnitude
 
 
 @dataclass(frozen=True)
@@ -93,27 +96,56 @@ SA = SAConstants()
 
 
 @dataclass(frozen=True)
-class SAModel:
-    """The model for one flow: ``nu_inf = M / Re`` scales the stored ``nu~ / nu_inf``."""
+class SAModel(TurbulenceModel):
+    """The model for one flow: one row, ``nu_hat = nu~ / nu_inf``, where
+    ``nu_inf = M / Re`` (3 in the far field, O(1e3) in a boundary layer).
+    Odd across a wall (the base class's ghost): ``nu~ = 0`` there."""
 
     nu_inf: float
     freestream_ratio: float = 3.0
     constants: SAConstants = SA
     c_cr1: float = 0.0
 
-    @classmethod
-    def of(cls, flow, mu_inf=None) -> "SAModel | None":
-        """The model for a ``FlowConditions``, ``mu_inf`` (possibly traced)
-        replacing its ``M / Re``; ``None`` when laminar. ``c_cr1`` is
-        QCR2000's 0.3 for ``sa_noft2_qcr``, else 0 (no QCR)."""
-        if flow.turbulence is None:
-            return None
-        return cls(nu_inf=flow.mu_inf if mu_inf is None else mu_inf, freestream_ratio=flow.nu_tilde_ratio,
-                   c_cr1=0.3 if flow.turbulence == "sa_noft2_qcr" else 0.0)
+    names = ("nu_tilde",)
+    fields = ("NuTildeRatio",)
+    equations = ("NuTilde",)
+    relax_floors = (1.0,)
 
-    def eddy_viscosity(self, rho: Array, nu_hat: Array, mu: Array) -> Array:
-        """``mu_t`` from the stored, scaled variable ``nu_hat = nu~ / nu_inf``."""
-        return eddy_viscosity(rho, nu_hat * self.nu_inf, mu / rho, self.constants)
+    @classmethod
+    def of(cls, flow, mu_inf, c_cr1: float = 0.0) -> "SAModel":
+        """The model for a ``FlowConditions`` at ``mu_inf = M / Re`` (possibly
+        traced); ``c_cr1`` not 0 adds the quadratic constitutive relation."""
+        return cls(nu_inf=mu_inf, freestream_ratio=flow.nu_tilde_ratio, c_cr1=c_cr1)
+
+    @property
+    def freestream(self) -> tuple:
+        return (self.freestream_ratio,)
+
+    def eddy_viscosity(self, at: Local) -> Array:
+        return eddy_viscosity(at.rho, at.phi[0] * self.nu_inf, at.mu / at.rho, self.constants)
+
+    def diffusion(self, at: Local, mu_t: Array | None = None) -> Array:
+        return diffusion_coefficient(at.rho, at.phi[0] * self.nu_inf, at.mu, self.constants)[None]
+
+    def source(self, at: Local) -> Array:
+        """``rho [P - D + (c_b2 / sigma) |grad nu~|^2] / nu_inf``: everything
+        over ``nu_inf``, the scale of the stored variable; the gradient term
+        carries ``nu_inf^2 / nu_inf``."""
+        c, nu_inf = self.constants, self.nu_inf
+        production, destruction = source(
+            at.phi[0] * nu_inf, at.mu / at.rho, vorticity_magnitude(at.grad_v), at.distance, c
+        )
+        grad = at.grad_phi[:, 0]
+        return (at.rho * ((production - destruction) / nu_inf
+                          + c.c_b2 / c.sigma * nu_inf * dot(grad, grad)))[None]
+
+    def source_diagonal(self, at: Local) -> Array:
+        """The destruction derivative ``2 c_w1 f_w nu_inf nu_hat / d^2``
+        (``f_w`` frozen, no production)."""
+        c, nu_inf, nu_hat = self.constants, self.nu_inf, at.phi[0]
+        s_t = s_tilde(vorticity_magnitude(at.grad_v), nu_hat * nu_inf, at.mu / at.rho, at.distance, c)
+        wall = f_w(r_of(nu_hat * nu_inf, s_t, at.distance, c), c)
+        return jnp.where(nu_hat > 0.0, 2.0 * c.c_w1 * wall * nu_inf * nu_hat / at.distance**2, 0.0)[None]
 
 
 def f_v1(chi: Array, c: SAConstants = SA) -> Array:
@@ -192,25 +224,3 @@ def diffusion_coefficient(
     conservative diffusion term."""
     nu = mu / rho
     return (mu + rho * nu_tilde * f_n(nu_tilde, nu, c)) / c.sigma
-
-
-def qcr_stress(grad_v: Array, mu_t: Array, c_cr1: float) -> Array:
-    """The quadratic constitutive relation's addition to the turbulent stress,
-    ``(d, d, ...)``, from ``grad_v[a, b] = d v_a / d x_b`` ``(d, d, ...)``:
-
-        - c_cr1 (O_ik tau_jk + O_jk tau_ik),
-        O_ik = (d u_i / d x_k - d u_k / d x_i) / sqrt(d u_m / d x_n d u_m / d x_n),
-
-    ``tau = mu_t (grad V + grad V^T - 2/3 div V I)`` the Boussinesq turbulent
-    stress (Spalart 2000; TMR, SA-noft2-QCR2000, ``c_cr1 = 0.3``)."""
-    dim = grad_v.shape[0]
-    square = jnp.sum(grad_v * grad_v, axis=(0, 1))
-    # sqrt has an infinite derivative at 0 (a uniform flow): derivative 0 there.
-    positive = square > 0.0
-    norm = jnp.where(positive, jnp.sqrt(jnp.where(positive, square, 1.0)), 1.0)
-    rotation = (grad_v - jnp.swapaxes(grad_v, 0, 1)) / norm
-    divergence = sum(grad_v[a, a] for a in range(dim))
-    identity = jnp.eye(dim).reshape((dim, dim) + (1,) * (grad_v.ndim - 2))
-    tau = mu_t * (grad_v + jnp.swapaxes(grad_v, 0, 1) - (2.0 / 3.0) * divergence * identity)
-    product = jnp.einsum("ik...,jk...->ij...", rotation, tau)
-    return -c_cr1 * (product + jnp.swapaxes(product, 0, 1))

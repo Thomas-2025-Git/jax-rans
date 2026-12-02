@@ -53,6 +53,55 @@ each choice, grouped by module.
   is in equilibrium), so normalising by it reports a residual that appears
   to grow through the transient.
 
+## physics/turbulence_model.py (the turbulence-model interface)
+
+- **Models behind one interface, evaluated pointwise.** The residual, the
+  boundary conditions, the update limiter and the line preconditioner know a
+  model only as `TurbulenceModel`: `n` rows after the mean flow, far-field
+  values, a wall ghost per row (odd, or a value set from the first cell's wall
+  distance, which `boundary.Face` now carries on walls), the eddy viscosity,
+  and per row a diffusion coefficient, a source and its diagonal derivative.
+  Only what both Spalart-Allmaras and a two-equation `k`-`omega` model use is
+  in it: the interface was fixed with an SST prototype on top. Convection of
+  the rows (first-order upwind on the mean flow's mass flux) stays in the
+  numerics, the same for every model.
+- **The refactoring leaves SA's arithmetic unchanged.** Evaluated op by op
+  (no `jit`), the residual at the state 50 Newton steps from the freestream
+  is bitwise that of the code before, on the TMR flat plate with QCR (35x25),
+  TMR's NACA 0012 (113x33), the swept RAE 2822 (288x80, 2.5D) and the ONERA
+  M6 (16x44x24, 3D). Compiled, XLA fuses the same operations differently
+  (the rows now carry a leading axis): the residual differs by 6e-16 of its
+  largest entry, one Newton update by 1.5e-15, and after 50 steps the state
+  by 1e-8 at most on the airfoils and the wing (RAE 2822 case 6, 369x65),
+  round-off amplified by the Krylov iteration. The flat plate starts from a
+  residual of 1e-17, pure round-off, so its transient differs more (with QCR,
+  6e-2 of the `nu~` row and 6e-4 of the mean flow at step 50); converged,
+  its CD is the same to 3e-14 (35x25 and 69x49, 3000 steps, 10 orders).
+  Before the rebase onto d14247b, CL and CD of RAE 2822 case 6 (369x65,
+  6000 steps, 10.7 orders: 0.721178244528778, 0.012451844616529) were equal
+  to 2e-16 and 8e-17; not rerun since.
+- **Positive rows are guarded cell by cell, not by the global limiter.** A
+  model marks the rows that must stay positive (`positive`; none for SA,
+  whose SA-neg branch accepts a negative `nu~`): an implicit step then takes
+  at most half of such a row in any cell. Measured with the SST prototype:
+  without it `omega` turned negative on the TMR flat plate (137x97, step 280)
+  and every later step was rejected; with `max_relative_update` 0.2 instead,
+  the one global factor let `omega` reach only 1e2 of the 1e5 `omega_inf` it
+  needs on the wall after 700 steps on TMR's NACA 0012 (113x33).
+- **Rows preconditioned as independent scalars.** Each row has its own
+  scalar line chains, as SA's had; the coupling between rows (`k` and
+  `omega`) is left to GMRES until measurements ask for 2x2 blocks.
+- **QCR is not SA's.** `qcr_stress` moved to the interface module: the
+  quadratic constitutive relation applies to any eddy-viscosity model
+  (Spalart, Int. J. Heat Fluid Flow 21 (2000)).
+- **Result files name the rows through the model.** The volume fields, the
+  history and restarts take each row's field and equation name from the
+  model (`fields`, `equations`; SA's `NuTildeRatio` and `NuTilde`, as
+  before), and `ViscosityEddyRatio` from its `eddy_viscosity` at the cell
+  state alone. A restart reads the fields of the case's model
+  (`io.results.read_state(..., model)`): a result of another model is
+  refused by name instead of being read into the wrong rows.
+
 ## core/config.py
 
 - **float64 only.** A float32 path existed and was removed. The 5.9x

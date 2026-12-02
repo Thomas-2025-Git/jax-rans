@@ -1,4 +1,4 @@
-"""The residual ``R(U)`` of the Euler, Navier-Stokes and SA-RANS equations,
+"""The residual ``R(U)`` of the Euler, Navier-Stokes and RANS equations,
 in 2D and 3D.
 
 For cell ``c`` of volume ``V_c`` (an area in 2D), with face area vectors ``S``
@@ -6,7 +6,7 @@ For cell ``c`` of volume ``V_c`` (an area in 2D), with face area vectors ``S``
 
     R_c = sum_faces (F_num - F_v) . S  -  V_c S_c
 
-the last term the SA source (numerics/turbulence.py). Everything runs on an
+the last term the turbulence model's source (numerics/turbulence.py). Everything runs on an
 atlas canvas (mesh/atlas.py): ghosts filled, the single-block assembly applied
 once, the result kept on interior cells. The dimension is the grid's: ``dim``
 index axes, ``components`` entries per vector (velocity rows, face vectors),
@@ -35,7 +35,8 @@ from ..mesh.block import Grid
 from ..mesh.mesh import wall_distance
 from ..physics import euler, navier_stokes
 from ..physics.navier_stokes import Viscosity
-from ..physics.spalart_allmaras import SAModel, qcr_stress
+from ..physics.turbulence_model import Local, TurbulenceModel
+from ..physics.turbulence_registry import turbulence_model
 from . import boundary as bc
 from . import gradients, reconstruction, turbulence
 from .limiters import get_limiter
@@ -44,21 +45,23 @@ from .slabs import SlabAtlas, fill_ghosts as slab_fill_ghosts, slab_stencil
 
 
 def primitive_from_conservative(U: Array, gamma: float, dim: int) -> Array:
-    """``(rho, V, p[, nu_hat])`` from ``(rho, rho V, E[, rho nu_hat])``."""
+    """``(rho, V, p[, phi])`` from ``(rho, rho V, E[, rho phi])``, ``phi`` the
+    turbulence rows."""
     q = stack_primitive(*conservative_to_primitive(U, gamma, dim))
     if U.shape[0] == Rows(dim).n_flow:
         return q
-    return jnp.concatenate([q, U[Rows(dim).nu:] / U[RHO]], axis=0)
+    return jnp.concatenate([q, U[Rows(dim).turbulence] / U[RHO]], axis=0)
 
 
 def block_residual(
     padded: Array, grid: Grid, centres: Array | None, distance: Array | None, *,
     flux: Callable, limiter: Callable, gamma: float, n_ghost: int, first_order: bool,
-    viscosity: Viscosity | None, model: SAModel | None, kappa: float = 0.0,
+    viscosity: Viscosity | None, model: TurbulenceModel | None, kappa: float = 0.0,
 ) -> Array:
     """Net flux of every cell of ``grid`` from its ghosted primitive state
     ``(nvar, *(shape + 2g))``; ``centres`` (cell centres with one ghost
-    layer, ``(d, *(shape + 2))``) are needed when viscous."""
+    layer, ``(d, *(shape + 2))``) are needed when viscous, ``distance`` (to
+    the wall, one ghost layer too) with a turbulence model."""
     dim, shape, nv = grid.dim, grid.shape, grid.components
     rows = Rows(nv)
     flow_rows = padded[:rows.n_flow]
@@ -69,7 +72,7 @@ def block_residual(
         return reconstruction.face_states(flow_rows, n_ghost, shape, limiter, axis, kappa)
 
     fluxes = [flux(*reconstruct(a), s, gamma) for a, s in enumerate(grid.faces)]   # (d+2, *face shape)
-    sa_row = None
+    turbulent = None
     if viscosity is not None:
         g = n_ghost - 1
         p1 = padded[(slice(None),) + (slice(g, -g),) * dim]
@@ -77,28 +80,28 @@ def block_residual(
             visc = viscous_fluxes(p1, grid, viscosity, gamma, centres=centres)
         else:
             phi = jnp.concatenate([p1[rows.velocity], navier_stokes.temperature(p1, gamma, nv)[None],
-                                   p1[rows.nu][None]])
+                                   p1[rows.turbulence]])
             grads = gradients.pad_directions(gradients.face_gradients(phi, centres), nv)
-            mu_t = turbulence.face_eddy_viscosity(p1, viscosity, gamma, model, dim, nv)
-            visc = viscous_fluxes(p1, grid, viscosity, gamma, mu_t, grads, c_cr1=model.c_cr1)
-            sa_row = turbulence.sa_residual(
-                p1, tuple(f[0] for f in fluxes), tuple(G[:, nv + 1] for G in grads),
-                grid, viscosity, gamma, model, distance,
+            mu_t = turbulence.face_eddy_viscosity(p1, viscosity, gamma, model, dim, nv, grads, distance)
+            visc = viscous_fluxes(p1, grid, viscosity, gamma, mu_t, grads, extra_stress=model.extra_stress)
+            turbulent = turbulence.turbulence_residual(
+                p1, tuple(f[0] for f in fluxes), grads, mu_t, grid, viscosity, gamma, model, distance,
             )
         fluxes = [f - v for f, v in zip(fluxes, visc)]
 
     flow = turbulence.divergence(tuple(fluxes))
-    return flow if sa_row is None else jnp.concatenate([flow, sa_row[None]], axis=0)
+    return flow if turbulent is None else jnp.concatenate([flow, turbulent], axis=0)
 
 
 def viscous_fluxes(
     q: Array, grid: Grid, viscosity: Viscosity, gamma: float,
-    mu_t: tuple[Array, ...] | None = None, grads=None, centres: Array | None = None, c_cr1: float = 0.0,
+    mu_t: tuple[Array, ...] | None = None, grads=None, centres: Array | None = None,
+    extra_stress: Callable[[Array, Array], Array | None] | None = None,
 ) -> tuple[Array, ...]:
     """``F_v . S`` on every face family from primitives with one ghost layer,
     ``(d+2, *(shape+2))``; ``mu_t`` adds the eddy viscosity (and, over ``Pr_t``,
-    conductivity), with the quadratic constitutive relation where ``c_cr1``
-    is not 0. Face velocity and temperature are two-cell means, so a
+    conductivity), and ``extra_stress(grad_v, mu_t)`` a model's addition to
+    the Boussinesq stress (``TurbulenceModel.extra_stress``). Face velocity and temperature are two-cell means, so a
     no-slip wall's face velocity is exactly zero, and its heat flux zero to
     round-off (the ghost centre is the reflected cell centre)."""
     dim, nv = grid.dim, grid.components
@@ -118,7 +121,7 @@ def viscous_fluxes(
         if eddy is not None:
             mu, k = mu + eddy, k + turbulence.turbulent_conductivity(eddy, gamma)
         grad_v = jnp.swapaxes(grad[:, :nv], 0, 1)           # [component, direction]
-        extra = qcr_stress(grad_v, eddy, c_cr1) if eddy is not None and c_cr1 else None
+        extra = extra_stress(grad_v, eddy) if eddy is not None and extra_stress is not None else None
         return navier_stokes.viscous_flux(velocity, grad_v, grad[:, nv], s, mu, k, extra)
 
     return tuple(flux(a, grad, s, eddy) for a, (grad, s, eddy) in enumerate(zip(grads, grid.faces, eddies)))
@@ -140,7 +143,7 @@ def lower_upper(f: Array, axis: int) -> tuple[Array, Array]:
 
 
 def local_time_step(U: Array, grid: Grid, gamma: float, cfl: float,
-                    viscosity: Viscosity | None = None, model: SAModel | None = None) -> Array:
+                    viscosity: Viscosity | None = None, model: TurbulenceModel | None = None) -> Array:
     """``dt = CFL V / sum_faces lambda_f`` per cell, the faces' spectral radii
     at the cell state, plus the diffusive limit when viscous (Blazek, 3rd ed.,
     eq. 6.22: ``(gamma/Pr)(mu/rho) sum_a S_a^2 / V``, x4, ``S_a`` the mean area
@@ -160,14 +163,14 @@ def local_time_step(U: Array, grid: Grid, gamma: float, cfl: float,
             squares = squares + m ** 2
         mu = viscosity(navier_stokes.temperature(q, gamma, nv))
         if model is not None:
-            mu = mu + model.eddy_viscosity(q[RHO], q[Rows(nv).nu], mu)
+            mu = mu + model.eddy_viscosity(Local(q[RHO], q[Rows(nv).turbulence], mu))
         factor = gamma / constants.PRANDTL_LAMINAR * mu / q[RHO]
         total = total + 4.0 * factor * squares / grid.volume
     return cfl * grid.volume / jnp.maximum(total, 1e-300)
 
 
 def face_wave_speeds(U: Array, atlas: Atlas, gamma: float,
-                     viscosity: Viscosity | None = None, model: SAModel | None = None
+                     viscosity: Viscosity | None = None, model: TurbulenceModel | None = None
                      ) -> tuple[Array, ...]:
     """``lambda`` on every canvas face, per family, from the face-averaged
     state: the dissipation scale of a first-order flux, which the implicit
@@ -187,7 +190,7 @@ def face_wave_speeds(U: Array, atlas: Atlas, gamma: float,
     for lam, qf, s, vol in zip(lambdas, q_faces, grid.faces, volumes):
         mu = viscosity(navier_stokes.temperature(qf, gamma, nv))
         if model is not None:
-            mu = mu + model.eddy_viscosity(qf[RHO], qf[Rows(nv).nu], mu)
+            mu = mu + model.eddy_viscosity(Local(qf[RHO], qf[Rows(nv).turbulence], mu))
         out.append(lam + factor * mu * dot(s, s) / (qf[RHO] * vol))
     return tuple(out)
 
@@ -218,7 +221,7 @@ class ResidualOperator:
     q_inf: Array
     gamma: float
     viscosity: Viscosity | None = None
-    model: SAModel | None = None
+    model: TurbulenceModel | None = None
     distance: Array | None = None
 
     @property
@@ -284,7 +287,7 @@ def make_residual(
     ``freestream`` and ``mu_inf`` replace ``flow``'s primitives ``(d+2,)`` and
     ``M / Re``, and may be traced (a polar maps the step over the freestream,
     a sensitivity differentiates both); ``distance`` is a precomputed
-    wall-distance canvas (with SA). Registries are resolved here, before tracing.
+    wall-distance canvas (with a turbulence model). Registries are resolved here, before tracing.
     A swept ``flow`` lifts the atlas (``mesh.atlas.lift_atlas``).
     """
     atlas = grid if isinstance(grid, Atlas) else build_atlas(grid, numerics.n_ghost)
@@ -292,14 +295,14 @@ def make_residual(
     if atlas.g != numerics.n_ghost:
         raise ValueError(f"the atlas has {atlas.g} ghost layers, the scheme needs {numerics.n_ghost}")
     viscosity = Viscosity.of(flow, mu_inf)
-    model = SAModel.of(flow, mu_inf)
+    model = turbulence_model(flow, mu_inf)
     dtype, gamma, g, dim, nv = numerics.dtype, flow.gamma, numerics.n_ghost, atlas.grid.dim, atlas.components
     if numerics.far_field not in bc.far_field_models(dim):
         raise ValueError(f"far field model {numerics.far_field!r} is not available in {dim}D; "
                          f"available: {bc.far_field_models(dim)}")
     q_inf = jnp.asarray(freestream_primitive(flow, nv) if freestream is None else freestream, dtype=dtype)
     if model is not None:
-        q_inf = jnp.concatenate([q_inf, jnp.asarray([model.freestream_ratio], dtype=dtype)])
+        q_inf = jnp.concatenate([q_inf, jnp.asarray(model.freestream, dtype=dtype)])
         if distance is None:
             distance = atlas.pack([jnp.asarray(d, dtype=dtype) for d in wall_distance(atlas.mesh)], 1.0)
     else:
@@ -308,22 +311,26 @@ def make_residual(
     far_field = bc.FAR_FIELDS[numerics.far_field]
     flux, limiter = get_flux(numerics.flux), get_limiter(numerics.limiter)
     U_0 = uniform_canvas(q_inf, canvas, gamma, dtype)
+    wall_distance_flat = None if distance is None else distance.reshape(-1)
+    # The stencils' wall distance carries one ghost layer, like the centres: a
+    # model evaluated at a face reads both sides (numerics/turbulence.py).
+    ghosted = None if distance is None else jnp.pad(bc.copy_ghosts(distance, atlas), 1, mode="edge")
 
     stencil = partial(block_residual, flux=flux, limiter=limiter, gamma=gamma, n_ghost=g,
                       first_order=first_order, viscosity=viscosity, model=model, kappa=numerics.kappa)
     if isinstance(atlas, SlabAtlas):        # split over devices: numerics/slabs.py
-        slab = slab_stencil(atlas, distance, stencil)
+        slab = slab_stencil(atlas, ghosted, stencil)
 
         def net_flux(q: Array, conditions: bc.Conditions) -> Array:
             return slab(slab_fill_ghosts(q, atlas, conditions))
     else:
         def net_flux(q: Array, conditions: bc.Conditions) -> Array:
             padded = jnp.pad(bc.fill_ghosts(q, atlas, conditions), ((0, 0),) + ((g, g),) * dim, mode="edge")
-            return stencil(padded, canvas, atlas.centres, distance)
+            return stencil(padded, canvas, atlas.centres, ghosted)
 
     def residual(U: Array) -> Array:
         q = primitive_from_conservative(U, gamma, nv)
-        conditions = bc.Conditions(q_inf, gamma, far_field(q, atlas, q_inf, gamma))
+        conditions = bc.Conditions(q_inf, gamma, far_field(q, atlas, q_inf, gamma), model, wall_distance_flat)
         return jnp.where(atlas.interior, net_flux(q, conditions), U - U_0)
 
     return ResidualOperator(

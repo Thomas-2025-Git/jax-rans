@@ -26,6 +26,7 @@ from .mesh.coarsen import prolong
 from .mesh.quality import quality
 from .numerics.residual import make_residual, swept_atlas
 from .numerics.slabs import SlabAtlas
+from .physics.turbulence_registry import turbulence_model
 from .case import Case
 from .post.forces import Forces, force_coefficients, integrate_forces, surface
 from .io.monitor import RunLog, write_history_csv
@@ -271,7 +272,9 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
     step, state = make_stepper(case, grid, initial=initial, monitors=True)
     if start is not None:
         state = state._replace(U=prolong(*start, grid, state.U))
-    log.start(swept_atlas(grid, flow), state.U.shape[0], swept_atlas(grid, flow).components)
+    model = turbulence_model(flow)
+    log.start(swept_atlas(grid, flow), state.U.shape[0], swept_atlas(grid, flow).components,
+              () if model is None else model.equations)
 
     cl_history: list[float] = []
     coefficients: list[tuple[float, float, float]] = []

@@ -23,10 +23,9 @@ from ..core.state import Rows, conservative_to_primitive, freestream_primitive
 from ..mesh.atlas import Atlas
 from ..numerics.residual import make_residual, swept_atlas
 from ..physics.navier_stokes import Viscosity
+from ..physics.turbulence_model import Local
+from ..physics.turbulence_registry import turbulence_model
 from .forces import dynamic_pressure, surface, wall_loads
-
-SA_CV1 = 7.1
-"""Spalart-Allmaras ``c_v1`` of ``f_v1 = chi^3 / (chi^3 + c_v1^3)``."""
 
 _KERNELS: OrderedDict = OrderedDict()
 
@@ -64,18 +63,24 @@ def residual_and_distance(case: Case, grid: Atlas, U: Array) -> tuple[Array, Arr
     return kernel(U, q, mu), distance
 
 
-def equation_labels(nvar: int, components: int) -> tuple[str, ...]:
+def equation_labels(components: int, turbulence: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """The mean flow's equations, then ``turbulence``, the model's
+    (``TurbulenceModel.equations``)."""
     labels = ["Density"] + [f"Momentum{c}" for c in "XYZ"[:components]] + ["Energy"]
-    return tuple(labels + ["NuTilde"] * (nvar - len(labels)))
+    return tuple(labels) + tuple(turbulence)
 
 
 def volume_fields(case: Case, grid: Atlas, U: Array, residual: Array | None = None,
                   distance: Array | None = None) -> list[dict[str, np.ndarray]]:
     """Per block, cell fields by name (``Density``, ``VelocityX/Y[/Z]``,
-    ``Pressure``, ``Temperature``, ``Mach``, ``CoefPressure``; with SA
-    ``NuTildeRatio`` (nu~ / nu_inf) and ``ViscosityEddyRatio`` (mu_t / mu);
-    viscous ``WallDistance``; ``Res_<equation>`` when ``residual`` is given)."""
+    ``Pressure``, ``Temperature``, ``Mach``, ``CoefPressure``; with a
+    turbulence model its rows as stored (``TurbulenceModel.fields``; SA's
+    ``NuTildeRatio``, nu~ / nu_inf) and ``ViscosityEddyRatio`` (mu_t / mu
+    from the cell state alone, ``TurbulenceModel.eddy_viscosity`` without
+    gradients or wall distance); viscous
+    ``WallDistance``; ``Res_<equation>`` when ``residual`` is given)."""
     flow = case.flow
+    model = turbulence_model(flow)
     gamma = flow.gamma
     components = swept_atlas(grid, flow).components
     rows = Rows(components)
@@ -87,17 +92,16 @@ def volume_fields(case: Case, grid: Atlas, U: Array, residual: Array | None = No
     named.update({f"Velocity{c}": velocity[k] for k, c in enumerate("XYZ"[:components])})
     named.update({"Pressure": p, "Temperature": T, "Mach": speed / jnp.sqrt(T),
                   "CoefPressure": (p - 1.0 / gamma) / dynamic_pressure(flow)})
-    if U.shape[0] > rows.n_flow:
-        nu_ratio = U[rows.nu] / rho
+    if model is not None:
+        phi = U[rows.turbulence] / rho
         mu = Viscosity.of(flow)(T)
-        chi = nu_ratio * flow.mu_inf * rho / mu
-        fv1 = chi ** 3 / (chi ** 3 + SA_CV1 ** 3)
-        named["NuTildeRatio"] = nu_ratio
-        named["ViscosityEddyRatio"] = jnp.where(chi > 0, chi * fv1, 0.0)
+        named.update(zip(model.fields, phi))
+        named["ViscosityEddyRatio"] = model.eddy_viscosity(Local(rho, phi, mu)) / mu
     if distance is not None:
         named["WallDistance"] = jnp.broadcast_to(jnp.asarray(distance).reshape(rho.shape), rho.shape)
     if residual is not None:
-        for name, k in zip(equation_labels(U.shape[0], components), range(U.shape[0])):
+        for name, k in zip(equation_labels(components, () if model is None else model.equations),
+                           range(U.shape[0])):
             named[f"Res_{name}"] = residual[k]
     stacked = jnp.stack([jnp.asarray(v, U.dtype) for v in named.values()])
     return [dict(zip(named, np.asarray(block))) for block in grid.unpack(stacked)]
