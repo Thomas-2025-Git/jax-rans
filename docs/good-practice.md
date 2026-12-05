@@ -58,7 +58,10 @@ few orders: prefer `van_albada` with a boundary layer.
 - `"convergence": {"grid_sequencing": 1}` solves first on a grid with half
   the nodes each way. On generated C-grids it was 1.6 to 2.4 times faster in
   7 of 8 cases, with the same forces. If a case does not settle with it, run
-  it without.
+  it without. **Not for high-lift sections**: on coarsened 30P30N grids the
+  flow settled separated (CL 1.5 to 1.6, CD 0.3 to 0.4), and the fine grid
+  then took thousands of iterations to wash it out; start those from the
+  freestream.
 - `"implicit": {"krylov_subspace": 30, "krylov_restarts": 3}` makes each
   iteration 2 to 3 times more expensive. It paid off only on transonic
   polars past about 4 degrees (RAE 2822: every angle to 7 degrees settled,

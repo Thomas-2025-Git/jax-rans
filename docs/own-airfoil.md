@@ -147,16 +147,18 @@ grid     c_grid round clarky.dat: 256 + 2x64 wake x 96 cells, wall spacing 5e-06
          grid quality: 36864 cells, min area 9.74e-09, min angle 86.0 deg, max growth 1.24, max aspect 6.49e+03; ...
 method   implicit, flux hllc, limiter none, up to 3000 iterations
     iter    res rho orders    res max      at x         y      CFL         CL         CD         CM   time s
-      20  8.955e-08   0.00  3.482e-05   -1.2021   -0.4537       13  +1.280574  +0.865320  -0.721072     25.3
+      20  8.955e-08   0.00  3.482e-05   -0.0881    0.0187       13  +1.280574  +0.865320  -0.721072     24.6
      ...
-    1180  6.004e-09   3.46  2.890e-08   -5.6122  -19.6571    1e+03  +0.801205  +0.011016  -0.075398     52.5
+    1180  6.004e-09   3.46  2.890e-08  -26.6311  -54.4367    1e+03  +0.801205  +0.011016  -0.075398     51.9
 result   settled after 1180 iterations, residual peak 1.713224e-05 -> 6.004034e-09 (3.46 orders from peak)
          CL = +0.801205   CD = +0.011016 (friction +0.007529)   CM = -0.075398
-time     50.9 s, compile ~23.2 s, 23.48 ms/iteration
+time     50.2 s, compile ~22.5 s, 23.47 ms/iteration
 ```
 
 It stops by itself once the forces have settled. The first 20 iterations
-include the compilation (about 20 seconds). The result folder holds
+include the compilation (about 20 seconds). At the end the largest residual
+sits far out, in the large outer cells: the flow near the airfoil has
+converged further. The result folder holds
 `volume.cgns`, `surface.dat`, `history.csv` and `summary.json`
 ([outputs](outputs.md)).
 

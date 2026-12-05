@@ -92,10 +92,12 @@ quality, the method, and warnings. Then one line per block of iterations:
 
 ```
     iter    res rho orders    res max      at x         y      CFL         CL         CD         CM   time s
-    1200  1.705e-07   2.81  1.464e-06    0.6536    0.0706      500  +0.722721  +0.012769  -0.090018     51.6
+     380  6.868e-07   2.15  8.737e-06    0.5208    0.2339      907  +0.718568  +0.012406  -0.087753     31.4
 ```
 
-(RAE 2822, M 0.73, SA: the largest residual sits at the shock on the upper surface.)
+(`examples/rae2822_transonic_sa` on a V100, which settles after 760
+iterations: the largest residual sits in the supersonic region over the
+upper surface, by the shock.)
 
 | column | meaning |
 |---|---|
@@ -127,7 +129,8 @@ At the first of:
 **Grid sequencing.** `"convergence": {"grid_sequencing": 1}` solves first on
 the grid with every other node, then starts the case's grid from that
 solution. On generated C-grids it was 1.6 to 2.4 times faster with the same
-forces; if a case does not settle with it, run without. Every block's cell
+forces; if a case does not settle with it, run without. Not for high-lift
+sections ([why](good-practice.md#2-the-numerics)). Every block's cell
 counts must be even: some grids read from files (JAXA's 30P30N) are refused.
 
 ## Sweeps: polars and Mach sweeps
