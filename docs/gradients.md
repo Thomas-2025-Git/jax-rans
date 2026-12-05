@@ -1,5 +1,9 @@
 # Derivatives
 
+!!! warning "Experimental"
+    Derivatives are experimental: checked against finite differences on 2D
+    cases only (below), and the interface may change.
+
 A converged result gives the derivatives of its force coefficients with
 respect to the angle of attack and the Mach number, exact for the discrete
 solution, at the cost of one linear solve per parameter:
