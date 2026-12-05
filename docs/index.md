@@ -9,20 +9,33 @@ Try a quickstart notebook simulating transonic airfoil and its derivatives in th
 [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/giovannicatalani/jax-rans/blob/main/notebooks/quickstart.ipynb)
 
 ```bash
-pip install jax-rans[plot,cgns]
-jaxrans my_case --check     # build and draw the grid
-jaxrans my_case             # solve
-python -m jaxrans.polar my_case --alpha -2 10 1
-python -m jaxrans.sweep my_case --alpha -2 10 1 --mach 0.70 0.75
+pip install jax-rans
+jaxrans mesh my_case        # build and check the grid; writes grid.cgns
+jaxrans run my_case         # solve; writes volume.cgns, surface.dat, history.csv, summary.json
+jaxrans sweep my_case --alpha -2 10 1 --mach 0.70 0.75
 ```
 
-- [Running a case](guide.md)
+**Start here**
+
+1. [Setting up a case](case-setup.md): the two JSON files, the freestream in physical units.
+2. [Running cases](guide.md): the three commands, what they print, sweeps, several GPUs.
+3. [Outputs](outputs.md): the files, their variables, opening them in ParaView and Tecplot.
+4. [Good practice](good-practice.md): grids, settings per flow type, judging convergence, troubleshooting.
+
+**Geometry and grids**
+
 - [Your own airfoil](own-airfoil.md)
 - [A multi-element airfoil](multi-element.md)
 - [A 3D wing](wing-3d.md)
+- [A swept wing section (2.5D)](swept.md)
+- [Boundary conditions](boundary-conditions.md)
+
+**Reference**
+
+- [Case reference](case_reference.md): every key, its default and meaning
 - [Derivatives](gradients.md): dCL/dalpha and friends from a converged run
-- [Case reference](case_reference.md)
 - [Equations and method](theory.md)
+- [Install troubleshooting](install-troubleshooting.md)
 - [Developer guide](developer.md) and [design notes](dev/notes.md)
 
 Licensed under the GNU GPL v3.

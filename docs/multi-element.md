@@ -49,8 +49,7 @@ an inflow or an outflow, name faces with box rules in `domain.patches`
         "file": "data/grids/2Ddomain_L1_coarse_r1.p3d",
         "coordinate_scale": 0.05555555555555555
     },
-    "freestream": {"mach": 0.17, "alpha_deg": 5.5, "reynolds": 1.71e6, "temperature": 295.56},
-    "material_properties": {"dynamic_viscosity": "sutherland", "sutherland_temperature": 110.4},
+    "freestream": {"mach": 0.17, "alpha_deg": 5.5, "reynolds": 1.71e6, "temperature_K": 295.56},
     "turbulence": {"model": "sa_noft2"}
 }
 ```
@@ -67,7 +66,7 @@ The pitching moment is taken about (0.25, 0) in the scaled coordinates.
 ## 3. Check the grid
 
 ```bash
-jaxrans examples/30p30n_sa --check
+jaxrans mesh examples/30p30n_sa
 ```
 
 ```
@@ -120,8 +119,8 @@ On the third grid level (261 thousand cells) the lift comes within 0.03 %
 of JAXA's. Per-element drag is the difference of large pressure forces and
 depends strongly on the grid.
 
-`*_surface.dat` lists Cp and Cf body by body, each starting from its
-trailing edge, with a `body` column to tell them apart.
+`surface.dat` holds one Tecplot zone per body (`body 0` is the slat), each
+starting from its trailing edge.
 
 ## When the grid is refused
 
@@ -212,8 +211,8 @@ How to read this:
 - **Building is not accuracy.** The table says a grid can be made, not that the
   flow on it is right. The comparison with reference data is the 30P30N at
   5.5 deg ([Quality and runs](#quality-and-runs)).
-- **To try your section**, set it up and run `jaxrans CASE --check`: it builds
-  the grid, reports its quality, and does not run the solver.
+- **To try your section**, set it up and run `jaxrans mesh CASE`: it builds
+  the grid, reports its quality, writes `grid.cgns`, and does not run the solver.
 
 ### The coordinate files
 

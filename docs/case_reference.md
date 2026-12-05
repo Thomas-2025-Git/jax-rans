@@ -35,7 +35,7 @@ Every section may carry a `"notes"` string. Unknown keys are errors, a missing k
 | `gap_cells` | integer | `16` | `multi_element` | least cells across a gap between elements |
 | `base_blocks` | boolean | `False` | `multi_element` | each blunt trailing-edge base in a block of its own, the layer round the element a C; same nodes |
 | `even_cells` | integer | `4` | `multi_element` | every edge's cell count a multiple of this (4: two grid-sequencing levels) |
-| `file` | string | required | `file`, `multi_element` | the grid file: Plot3D (formatted or unformatted, either byte order, 2D or 3D, single- or multi-block, iblank, gzip) or CGNS in HDF5 storage (structured zones; `pip install h5py`); for `multi_element`, a file of curves holding every element (a point count, then the points, per curve; curves join into closed contours) or a `.hug` file (the element count, then per element a point count and its points, lower to upper trailing-edge corner) |
+| `file` | string | required | `file`, `multi_element` | the grid file: Plot3D (formatted or unformatted, either byte order, 2D or 3D, single- or multi-block, iblank, gzip) or CGNS in HDF5 storage (structured zones); for `multi_element`, a file of curves holding every element (a point count, then the points, per curve; curves join into closed contours) or a `.hug` file (the element count, then per element a point count and its points, lower to upper trailing-edge corner) |
 | `format` | string | `auto` | `file` | `auto` reads it from the contents; one of `auto`, `cgns`, `plot3d` |
 | `coordinate_scale` | number | `1.0` | `file`, `multi_element` | factor on every coordinate, to the length the Reynolds number is per (1/18 for a grid in inches with an 18 in chord) |
 | `patches` | list | `[]` | `file` | rules naming the boundary faces the file does not name, first match wins: `{"name": N, "x_min": .., "x_max": .., "y_min": .., "y_max": ..}` (3D grids: also `z_min`, `z_max`), every bound optional |
@@ -69,16 +69,19 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `mach` | number | required | subsonic (swept: in the plane of the grid) |
 | `alpha_deg` | number | `0.0` | incidence, degrees (streamwise when swept) |
 | `sweep_deg` | number or null | `null` | 2D grids: sweep of an infinite swept wing (2.5D), degrees, the spanwise velocity M cos(alpha) sin(sweep); `null` is plain 2D (docs/swept.md) |
-| `reynolds` | number or null | `null` | per unit length of the grid (per chord for a grid of unit chord); `null` is inviscid |
-| `temperature` | number |  | absolute, in the unit of `sutherland_temperature`; Sutherland's law needs it |
+| `reynolds` | number or null | `null` | Reynolds number per unit length of the grid (per chord for a grid of unit chord); give it, or `altitude_m`, or `pressure_Pa`; none of the three: inviscid |
+| `temperature_K` | number or null | 288.15 with `reynolds` | static temperature, kelvin; with `reynolds` (default 288.15) or `pressure_Pa` |
+| `altitude_m` | number or null | `null` | standard atmosphere (0 to 20 km) for the temperature and pressure; needs `length_unit_m` |
+| `pressure_Pa` | number or null | `null` | static pressure; needs `temperature_K` and `length_unit_m` |
+| `length_unit_m` | number or null | `null` | metres per grid unit (the chord in metres for a grid of unit chord): sets the Reynolds number with `altitude_m` or `pressure_Pa` |
 
 ### `material_properties`
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `specific_heat_ratio` | number | `1.4` |  |
-| `dynamic_viscosity` | string | `constant` | viscous cases only; one of `constant`, `sutherland` |
-| `sutherland_temperature` | number |  | 198.6 (R) or 110.3 (K) |
+| `dynamic_viscosity` | string | `sutherland` | viscosity law: `sutherland` (temperature-dependent) or `constant`; one of `constant`, `sutherland` |
+| `sutherland_temperature_K` | number | `110.4` | Sutherland's constant of air, kelvin |
 | `prandtl_number` | number | `0.72` | the one implemented |
 
 ### `turbulence`
@@ -129,6 +132,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 |---|---|---|---|
 | `max_iters` | integer | `40000` | iteration ceiling |
 | `tol` | number | `1e-12` | residual drop from its running peak |
+| `settle_orders` | number | `2.0` | least drop of the residual from its peak, orders of magnitude, for `forces_tol` to stop a run as settled |
 | `forces_tol` | number or null | `0.0001` | stop once CL, CD and CM each vary by less than this over the last quarter of the iterations (at least four blocks there); null: run to `tol` or `max_iters` |
 | `grid_sequencing` | integer | `0` | solve first on this many coarser grids, each the next with every other node (cell counts, patch and interface limits must stay even), each to settled forces or `max_iters`, and start the next from it; 0: the grid only |
 | `block_iters` | integer | 200 explicit, 20 implicit | iterations per device call; forces are monitored at this interval |

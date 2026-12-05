@@ -20,10 +20,14 @@ precision on GPUs (one or several), with exact derivatives of the converged forc
 ## Quickstart
 
 ```bash
-pip install "jax-rans[plot] @ git+https://github.com/giovannicatalani/jax-rans"
-jaxrans examples/naca0012_euler            # solve; results/naca0012_euler/
-python -m jaxrans.plot results/naca0012_euler
+pip install "jax-rans @ git+https://github.com/giovannicatalani/jax-rans"
+jaxrans mesh examples/clarky_sa            # check the grid: grid.cgns, quality, y+
+jaxrans run  examples/clarky_sa            # solve: results/clarky_sa/
+jaxrans sweep examples/clarky_sa --alpha -2 10 2     # a polar, each angle continued from the last
 ```
+
+Results are CGNS (`volume.cgns`), Tecplot (`surface.dat`) and CSV
+(`history.csv`): open them in ParaView or Tecplot ([outputs](docs/outputs.md)).
 
 For a GPU, install JAX with CUDA first
 ([instructions](https://docs.jax.dev/en/latest/installation.html);
@@ -61,9 +65,9 @@ How to rerun them, with their sources: [validation/](validation/README.md).
   Plot3D or CGNS grid, 2D or 3D, with interfaces and patches found from the
   geometry.
 - **Solvers**: pseudo-transient Newton-Krylov with line-implicit
-  preconditioning, or explicit Runge-Kutta; grid sequencing; a polar's angles
-  batched on the GPU; alpha and Mach sweeps, each point continued from the
-  last ([sweeps](docs/guide.md#polars)); one large case split over several GPUs.
+  preconditioning, or explicit Runge-Kutta; grid sequencing; polars and Mach
+  sweeps batched on the GPU, each point continued from the last
+  ([sweeps](docs/guide.md#sweeps-polars-and-mach-sweeps)); one large case split over several GPUs.
 - **Derivatives**: dCL, dCD and dCM with respect to the angle of attack and
   the Mach number, exact for the discrete solution, one linear solve each
   ([how](docs/gradients.md)).Still quite experimental for general inputs.
@@ -94,8 +98,10 @@ smaller, Python throughout, and differentiable through JAX.
 ## Documentation
 
 [giovannicatalani.github.io/jax-rans](https://giovannicatalani.github.io/jax-rans/):
-running a case, meshing and simulating your own airfoil, simulating multi-element sections, 3D wings,
-derivatives, including the equations and method.
+[setting up](docs/case-setup.md) and [running](docs/guide.md) cases,
+[boundary conditions](docs/boundary-conditions.md), [outputs](docs/outputs.md),
+[good practice](docs/good-practice.md), your own airfoil, multi-element
+sections, 3D wings, derivatives, the equations and method.
 
 
 ## Citing, licence, contributing

@@ -5,14 +5,15 @@
 Each layer only imports from the layers below it.
 
 ```
-simulation.py, __main__.py   load a case, build the operator, iterate, write the result
-polar.py      many angles at once: the step mapped over the freestream, split over GPUs
+cli.py        the jaxrans command: mesh, run, sweep
+simulation.py load a case, build the operator, iterate, write the result
 sweep.py      chains of angles and Mach numbers, each point continued from the last, in one batch
 derivatives.py  sensitivity: derivatives of the forces in the angle of attack and Mach number
-plot.py       figures from written results
-case/         schema (every key, declared once), loader, domain (where the grid comes from)
-io/           result files and provenance
-post/         forces: Cp, Cf, CL, CD, CM, per body (2D and 3D)
+case/         schema (every key, declared once), loader, domain (where the grid comes from),
+              freestream (physical units: Reynolds number, temperature, standard atmosphere)
+io/           CGNS and Tecplot writers, the result directory (write and read), the run
+              monitor (console lines, history.csv), provenance
+post/         forces: Cp, Cf, CL, CD, CM, per body (2D and 3D); fields written with a result
 solvers/      explicit (Runge-Kutta), implicit (Newton-Krylov), krylov (GMRES),
               preconditioners (line-implicit), driver (the iteration loop, batches, GPUs),
               sensitivity (tangent derivatives of a converged solution)
@@ -67,14 +68,14 @@ a default.
 
 ```bash
 JAX_PLATFORMS=cpu python -m pytest tests -q -m "not slow"   # about 400 tests, 5 minutes
-JAX_PLATFORMS=cpu python -m pytest tests -q -m slow         # manufactured solutions, batched polars, 17 minutes
+JAX_PLATFORMS=cpu python -m pytest tests -q -m slow         # manufactured solutions, batched sweeps, 17 minutes
 ```
 
 - `tests/unit/`: each piece on its own (fluxes, limiters, boundary
   conditions, grid generation and readers, viscous terms, SA terms, GMRES,
   preconditioners, the driver, the schema).
 - `tests/verification/`: metric identities, freestream preservation, the
-  implicit path, the Navier-Stokes manufactured solution, batched polars
+  implicit path, the Navier-Stokes manufactured solution, batched sweeps
   against single runs.
 - `tests/validation/`: the validation scripts.
 

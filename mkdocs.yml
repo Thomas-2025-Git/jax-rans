@@ -16,14 +16,21 @@ markdown_extensions:
       permalink: true
 nav:
   - Home: index.md
-  - Running a case: guide.md
-  - Install troubleshooting: install-troubleshooting.md
-  - Your own airfoil: own-airfoil.md
-  - Multi-element airfoil: multi-element.md
-  - A 3D wing: wing-3d.md
-  - A swept wing section (2.5D): swept.md
-  - Derivatives: gradients.md
-  - Case reference: case_reference.md
-  - Equations and method: theory.md
-  - Developer guide: developer.md
-  - Design notes: dev/notes.md
+  - Setting up a case: case-setup.md
+  - Running cases: guide.md
+  - Outputs: outputs.md
+  - Good practice: good-practice.md
+  - Geometry and grids:
+      - Your own airfoil: own-airfoil.md
+      - Multi-element airfoil: multi-element.md
+      - A 3D wing: wing-3d.md
+      - A swept wing section (2.5D): swept.md
+      - Boundary conditions: boundary-conditions.md
+  - Reference:
+      - Case reference: case_reference.md
+      - Derivatives: gradients.md
+      - Equations and method: theory.md
+      - Install troubleshooting: install-troubleshooting.md
+  - Developers:
+      - Developer guide: developer.md
+      - Design notes: dev/notes.md

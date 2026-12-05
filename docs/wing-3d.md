@@ -57,8 +57,8 @@ usual set-up.
         "farfield": {"type": "far_field"},
         "symmetry": {"type": "symmetry"}
     },
-    "freestream": {"mach": 0.84, "alpha_deg": 3.06, "reynolds": 14.6e6, "temperature": 540.0},
-    "material_properties": {"dynamic_viscosity": "sutherland", "sutherland_temperature": 198.6},
+    "freestream": {"mach": 0.84, "alpha_deg": 3.06, "reynolds": 14.6e6, "temperature_K": 300.0},
+    "material_properties": {"sutherland_temperature_K": 110.3333},
     "turbulence": {"model": "sa_noft2"}
 }
 ```
@@ -110,17 +110,12 @@ can stall at a few orders while the forces are steady; judge by the forces.
 ## 4. Check the grid
 
 ```bash
-jaxrans examples/onera_m6_sa --check
+jaxrans mesh examples/onera_m6_sa
 ```
 
-```
-grid file om6_strct_16x44x24.ufmt: 1 block(s), 16896 cells, 1 body(ies); implicit, hllc, limiter van_albada
-grid quality: 16896 cells, min area 1.84e-11, min angle 4.3 deg, max growth 5.42, ...; far field >= 98.3 from the walls
-patch 'wall': no_slip_wall, 384 faces
-patch 'farfield': far_field, 384 faces
-patch 'symmetry': symmetry, 1056 faces
-wall: 384 faces, x 0.0000 to 1.4147, y -0.0000 to 1.5012, z -0.0460 to 0.0460
-```
+It prints each patch with its condition and number of faces, the wall's
+extent and the grid quality, and writes `grid.cgns`: open it in ParaView
+with *Load Boundary Patches* to see the wall, symmetry plane and far field.
 
 Check that every patch you expect is there with a plausible number of faces,
 and that the wall's extent is the wing's, in the units of your Reynolds
@@ -150,12 +145,11 @@ The result directory holds:
 
 | file | content |
 |---|---|
-| `*_surface.dat` | one row per wall face: its indices `i k` on the wall, `x y z`, `cp`, and the skin-friction vector `cf_x cf_y cf_z` |
-| `*_block0.vts` | the whole field for [ParaView](https://www.paraview.org): density, velocity, pressure, Mach number per cell |
-| `*_fields.npz` | the conservative state and the grid nodes |
-| `*_residual.dat`, `*_lift.dat`, `*_metadata.json` | histories, the resolved case and provenance |
+| `volume.cgns` | the whole field, every block, with its boundary patches, for ParaView or Tecplot |
+| `surface.dat` | the wall as quadrilaterals: `CoefPressure`, the skin-friction vector `CoefFrictionX/Y/Z`, `YPlus`, and each face's block and indices `I K` |
+| `history.csv`, `summary.json` | every iteration's residuals and forces; the forces, the case as run and provenance |
 
-`python -m jaxrans.plot` draws 2D results only. For a wing,
+([Outputs](outputs.md) lists every variable.) For a quick look,
 `python scripts/plot_wing.py RESULT_DIR` draws the pressure on the upper and
 lower surfaces, with the sonic line, and a 3D view:
 
@@ -205,7 +199,7 @@ jaxrans examples/onera_m6_sa --set case.domain.file=data/grids/onera_m6/om6_strc
 
 - Point-matched blocks only (no overset or patched interfaces); one body; a
   pole must close round a seam of its own block. No 3D grid generation.
-- `python -m jaxrans.plot` and the `--check` picture are 2D only.
-- Polars (`python -m jaxrans.polar`) have not been tested in 3D.
+- `scripts/plotting.py` draws 2D results only (`scripts/plot_wing.py` for wings).
+- Sweeps (`jaxrans sweep`) have not been tested in 3D.
 - The far field is plain characteristic (no point-vortex correction in 3D):
   put it far away, as here (100 chords).

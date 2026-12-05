@@ -65,6 +65,15 @@ each choice, grouped by module.
 - **Krylov sizes.** The Arnoldi loop (solvers/krylov.py) runs to full length
   whether or not it has converged, testing only between restarts, so a large
   subspace is paid in full every step: small subspace (10), two restarts.
+  Measured on an A100, every point cold: 30x3 settled RAE 2822 SA at 5 and 6
+  degrees, where 10x2 stalled at 6000 steps (whole 2.31-7 degree set 210 s
+  against 238 s), but ran NACA 0012 SA at 10 degrees, Clark-Y, the flat plate
+  and NACA 0012 laminar 1.6-2.4x slower, and did not settle 30P30N in 8000
+  steps (1537 s against 165 s); 20x2 lay between. Ending a cycle as soon as
+  the tolerance is met (tried from Xavier Bertrand's branch) saved no steps
+  on RAE 2822 and cost more per step; `krylov_tol` 0.06 took up to 5x more
+  steps at 7 degrees. So 30x3 is a per-case setting for transonic incidence
+  (docs/guide.md, Polars), not the default.
   Inexact Newton tolerance 1e-2 (Eisenstat and Walker, SIAM J. Sci. Comput.
   17 (1996)).
 - **CFL ramp defaults.** Start at 10 (five times what the explicit path

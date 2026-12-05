@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+Breaking: the output files, the command line and the temperature keys changed.
+
+- **Outputs for ParaView and Tecplot.** A result folder holds `volume.cgns`
+  (every block, its boundary patches as families, and cell fields: density,
+  velocity, pressure, temperature, Mach, Cp, SA variable, eddy-viscosity
+  ratio, wall distance, and the residual left in every equation),
+  `surface.dat` (Tecplot, one zone per body: Cp, Cf, wall shear, y+),
+  `history.csv` (one row per iteration, written while the run goes: residual
+  of every equation, largest residual and where, CFL, linear solve,
+  relaxation, CL, CD, CM), `summary.json` and `log.txt`. They replace
+  `*_fields.npz`, `*_surface.dat`, `*_residual.dat`, `*_lift.dat`,
+  `*_metadata.json` and the 3D `.vts` files. `jaxrans.io.results` reads them
+  back. h5py is now a dependency.
+- **One command line**: `jaxrans mesh | run | sweep CASE`. `mesh` replaces
+  `--check` and writes `grid.cgns` with per-cell quality fields (volume, cell
+  angle, aspect ratio, growth) instead of `grid.png`. The console prints the
+  same columns for a run, a grid-sequenced run and every sweep point, and the
+  header shows the freestream in physical units and the estimated y+.
+- **`polar` removed**: `jaxrans sweep` does the same and more (`--cold` for
+  independent points). `sweep.csv` and `sweep.json` replace `sweep.dat` and
+  `sweep_metadata.json`.
+- **Freestream in physical units.** `freestream.temperature` is now
+  `temperature_K` and `material_properties.sutherland_temperature` is
+  `sutherland_temperature_K`, both in kelvin (an old file gets an error
+  saying so). The Reynolds number can also come from `altitude_m` (standard
+  atmosphere) or `pressure_Pa` and `temperature_K`, with `length_unit_m`.
+  Sutherland's law is now the default viscosity law (288.15 K unless given).
+  Implausible temperatures and Reynolds numbers are flagged.
+- **C-grids**: the first cell height off the wake cut grows downstream from
+  the wall spacing to the trailing-edge surface spacing (aspect ratios at the
+  outflow fall from 1e6-1e7 to 1e4). Blunt trailing edges: the wake and base
+  blocks are graded to meet the body block (the cell size jumped 60 to 300
+  times across the cut), and the outer layers are smoothed more, so grids at
+  wall spacings of 1e-6 (Re 30 million) no longer fold.
+- Plotting moved out of the library to `scripts/plotting.py`.
+- Docs reorganized: setting up a case, running cases, outputs, boundary
+  conditions, good practice.
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two

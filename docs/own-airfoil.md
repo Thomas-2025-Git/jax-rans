@@ -52,8 +52,7 @@ with no points on the base.
         "cells_normal": 96,
         "wall_spacing": 5e-6
     },
-    "freestream": {"mach": 0.2, "alpha_deg": 4.0, "reynolds": 3e6, "temperature": 288.15},
-    "material_properties": {"dynamic_viscosity": "sutherland", "sutherland_temperature": 110.4},
+    "freestream": {"mach": 0.2, "alpha_deg": 4.0, "reynolds": 3e6, "temperature_K": 288.15},
     "turbulence": {"model": "sa_noft2"}
 }
 ```
@@ -70,15 +69,11 @@ O-grid for inviscid flow.
 Double `cells_airfoil`, `cells_wake` and `cells_normal` and halve
 `wall_spacing` to see how much the answer still depends on the grid.
 
-**Wall spacing.** For RANS the first cell should sit at y+ of about 1. A flat
-plate estimate, in chords:
-
-```python
-re = 3e6
-cf = 0.026 / re ** (1 / 7)                  # turbulent flat plate skin friction
-wall_spacing = 1 / (re * (cf / 2) ** 0.5) / 2   # y+ = 1, halved for the suction peak
-print(wall_spacing)                         # 4.3e-06
-```
+**Wall spacing.** For RANS the first cell should sit at y+ of about 1.
+`jaxrans mesh` estimates the y+ of your spacing from a turbulent flat-plate
+correlation and, above 1.5, suggests a spacing. Typical values: 5e-6 chords
+at Re 3 to 6 million, 1e-6 at Re 30 million. After a run, `surface.dat`
+holds the actual `YPlus` on every wall face.
 
 For laminar flow it is the boundary layer you need to resolve: aim for about
 30 cells across it (the laminar example uses 1e-4 at Re 5000).
@@ -108,32 +103,26 @@ hundred SA steps from overshooting.
 ## 4. Check the grid, then run
 
 ```bash
-jaxrans my_airfoil --check
+jaxrans mesh my_airfoil
 ```
 
-This builds the grid, prints the quality report and the patches, and
-writes `results/clarky_sa/grid.png`. It does not solve anything. For the
-Clark Y:
-
-```
-grid c_grid round clarky.dat: 256 + 2x64 wake x 96 cells, wall spacing 5e-06, far field 100; trailing-edge gap 0.0012 closed: ...
-grid quality: 36864 cells, min area 9.74e-09, min angle 86.7 deg, max growth 1.24, max aspect 2.61e+06; wall: first cell 4.72e-06..5.11e-06, within 3.1 deg of orthogonal; far field >= 99.8 from the walls
-patch 'wall': no_slip_wall, 256 faces
-patch 'farfield': far_field, 576 faces
-body 0: x -0.0000 to 1.0000, y -0.0302 to 0.0914, 256 wall faces
-```
+This builds the grid, prints the flow in physical units, the quality report
+and the patches, and writes `results/clarky_sa/grid.cgns`. Open it in
+ParaView and colour by `AspectRatio`, `Growth` or `MinAngle` to see where
+the grid is poor. It does not solve anything.
 
 A grid with folded cells (negative area) is refused. Warnings follow the
-report when cells are skewed below 20 degrees or grow by more than 1.5
-between neighbours. These are worth fixing, usually with more cells or a
-smaller `leading_edge_spacing` / `trailing_edge_spacing`, but the case still
-runs.
+report when cells are skewed below 20 degrees, grow by more than 1.5
+between neighbours, or the first cell is too thick for the Reynolds number.
+These are worth fixing, usually with more cells or a smaller
+`wall_spacing`, `leading_edge_spacing` or `trailing_edge_spacing`, but the
+case still runs.
 
 Then run it:
 
 ```bash
-jaxrans my_airfoil
-python -m jaxrans.plot my_airfoil/results/clarky_sa
+jaxrans run my_airfoil
+python scripts/plotting.py my_airfoil/results/clarky_sa      # quick-look PNGs, optional
 ```
 
 On a 4 GB laptop GPU the Clark Y takes 6 minutes (0.29 s per iteration; an
@@ -147,8 +136,9 @@ CL = +0.801215   CD = +0.011022 (friction +0.007529)   CM = -0.075400
 
 ## 5. Convergence
 
-The forces are printed every block, and the log ends with the reason the
-run stopped and the orders the residual dropped from its peak. A run whose
+The residual and the forces are printed every block (and every iteration
+goes to `history.csv`), and the log ends with the reason the run stopped
+and the orders the residual dropped from its peak. A run whose
 forces have settled (CL, CD and CM each moving less than
 `convergence.forces_tol`, 1e-4, over the last quarter of the iterations)
 stops by itself and says `settled`; the residual has then usually dropped
@@ -162,21 +152,21 @@ a grid that is too coarse at the trailing edge.
 ## 6. A polar
 
 ```bash
-python -m jaxrans.polar my_airfoil --alpha -4 12 2
+jaxrans sweep my_airfoil --alpha -4 12 2
 ```
 
-This runs every angle together (on a GPU, as one batch) and writes
-`polar.dat`, with one row per angle: alpha, CL, CD, friction drag, CM, the
-orders the residual dropped, the iterations, the spread of CL over the last
-quarter of the run, and whether that spread is small enough to call CL
-settled. `python -m jaxrans.plot` on the polar directory draws it. Near and
-past stall, look at the `settled` column: a steady solver cannot settle a
-flow that is really unsteady.
+Each angle starts from the previous one's solution, and stops as soon as it
+converges or settles. `sweep.csv` has one row per angle: alpha, Mach, CL,
+CD, friction drag, CM, orders of residual drop, iterations, the spread of CL
+over the last quarter of the run, and how the point ended (`Exit`). Each
+angle also gets its own result folder. Near and past stall, look at the
+`Exit` column: a steady solver cannot converge a flow that is really
+unsteady.
 
 ## Changing one thing without editing the files
 
 ```bash
-jaxrans my_airfoil --set case.freestream.alpha_deg=8 --set case.domain.cells_normal=128
+jaxrans run my_airfoil --set case.freestream.alpha_deg=8 --set case.domain.cells_normal=128
 ```
 
 The changed values are saved with the result.

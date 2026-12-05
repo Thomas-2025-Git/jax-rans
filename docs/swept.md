@@ -13,7 +13,7 @@ Add `sweep_deg` to the freestream of any 2D case:
 
 ```json
 "domain": {"grid": "c_grid", "airfoil": "rae2822.dat", "...": "...", "section": "streamwise"},
-"freestream": {"mach": 0.842, "alpha_deg": 2.0, "sweep_deg": 30.0, "reynolds": 6.5e6, "temperature": 460.0}
+"freestream": {"mach": 0.842, "alpha_deg": 2.0, "sweep_deg": 30.0, "reynolds": 6.5e6, "temperature_K": 255.56}
 ```
 
 - `mach` and `alpha_deg` are the freestream's: the Mach number of the whole
@@ -66,12 +66,13 @@ carries `rho w` as a fifth mean-flow row (`U = (rho, rho u, rho v, rho w, E[, rh
   in streamwise coordinates (pressure only, as in 2D), and `CY`, the spanwise
   force. Pressure acts normal to the swept generators, so it has a spanwise
   part, `-tan(sweep)` times its streamwise part; friction adds to it.
-- **Surface** (`*_surface.dat`): `x` in the normal section, `x_streamwise`
-  (`x / cos(sweep)`, the station's streamwise coordinate), `y`, `cp`, and
-  viscous, `cf` along the chord and `cf_z` along the sweep line; all over the
-  whole `q_inf`. `cp` is the pressure itself, so it compares directly with a
-  3D wing's `cp` at the station, plotted at `x_streamwise`.
-- **Fields** (`*_fields.npz`): `U` with its `rho w` row.
+- **Surface** (`surface.dat`): `X` in the normal section, `X_Streamwise`
+  (`x / cos(sweep)`, the station's streamwise coordinate), `Y`,
+  `CoefPressure`, and viscous, `CoefFriction` along the chord and
+  `CoefFrictionZ` along the sweep line; all over the whole `q_inf`.
+  `CoefPressure` compares directly with a 3D wing's at the station, plotted
+  at `X_Streamwise`.
+- **Fields** (`volume.cgns`): with `VelocityZ`, the spanwise velocity.
 
 
 ## 4. Limits
