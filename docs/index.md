@@ -1,19 +1,26 @@
 # JAX-RANS
 
-RANS solver in JAX: Euler, laminar Navier-Stokes and
-Spalart-Allmaras RANS on structured grids, in 2D and 3D, on CPU or GPU (one
-or several), with exact derivatives of the converged forces. Grids are automatically generated round a single airfoil and can be generated for multi-element airfoils using a template block structure. Alternatively it supports user input grids from Plot3D and CGNS files with any number of blocks. A
-case is two JSON files.
+Compressible flow solver in JAX for aerodynamics: Euler, laminar Navier-Stokes
+and Spalart-Allmaras RANS on structured multi-block grids, 2D, 2.5D (swept)
+and 3D, on one or several GPUs, with exact derivatives of the forces.
 
-Try a quickstart notebook simulating transonic airfoil and its derivatives in the browser:
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/giovannicatalani/jax-rans/blob/main/notebooks/quickstart.ipynb)
+- **Grids**: generated around an airfoil (sharp or blunt trailing edge) or a
+  multi-element section, or read from Plot3D and CGNS files.
+- **Cases**: two JSON files, the problem and the method.
+- **Results**: CGNS and Tecplot files for ParaView and Tecplot, a CSV history.
 
 ```bash
-pip install jax-rans
-jaxrans mesh my_case        # build and check the grid; writes grid.cgns
-jaxrans run my_case         # solve; writes volume.cgns, surface.dat, history.csv, summary.json
-jaxrans sweep my_case --alpha -2 10 1 --mach 0.70 0.75
+pip install "jax-rans @ git+https://github.com/giovannicatalani/jax-rans"
+jaxrans mesh  examples/clarky_sa                    # build and check the grid
+jaxrans run   examples/clarky_sa                    # solve
+jaxrans sweep examples/clarky_sa --alpha -2 10 2    # a polar
 ```
+
+On a GPU, install JAX with CUDA first
+([JAX installation](https://docs.jax.dev/en/latest/installation.html),
+[troubleshooting](install-troubleshooting.md)). Or try a transonic airfoil and
+its derivatives in the browser:
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/giovannicatalani/jax-rans/blob/main/notebooks/quickstart.ipynb)
 
 **Start here**
 
