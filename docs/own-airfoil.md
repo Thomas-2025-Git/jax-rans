@@ -18,21 +18,35 @@ my_airfoil/
 
 The reader accepts the usual formats:
 
-- **Selig**: a name line, then x y pairs going round the airfoil.
+- **Selig**: a name line, then x y pairs going around the airfoil.
 - **Lednicer**: a name line, a line with the point counts of the two
   surfaces, then the upper and the lower surface, each from the leading edge.
 - **Plain**: two columns, no header.
 
-Either direction round the contour is fine, and commas are read as spaces.
+Either direction around the contour is fine, and commas are read as spaces.
 The airfoil is scaled to unit chord, with its leading edge at the origin.
 Nothing is rotated: set the incidence with `alpha_deg`.
 
-When downloaded files have a slightly open trailing edge (0.1 to 0.3 % of
-the chord). To close it, add `"trailing_edge": "close"`. This moves each
-surface by a small amount that grows linearly from zero at the leading edge
-to half the gap at the trailing edge. Otherwise the base is kept: an O-grid
-meshes it, and a C-grid adds a block off the base and one in the wake, with
-cells for their ramps on top of `cells_airfoil` and `cells_wake`.
+**Points.** The contour is a spline through the given points. A file with
+few points (some have 40 a side) or noisy ones gives a wavy surface, which
+shows as wiggles in the wall Cp: use a file with 100 or more points a side
+when you can. A point repeated twice in a row is refused with a message
+saying so: delete the duplicate. (The leading-edge point that a Lednicer
+file lists with both surfaces is handled.)
+
+**An open trailing edge.** Many downloaded files have a slightly open
+trailing edge (0.1 to 0.3 % of the chord). Two choices:
+
+| `domain.trailing_edge` | grid | when |
+|---|---|---|
+| `as_given` (default) | the base is kept: a C-grid adds a block off the base and one in the wake (an O-grid meshes it) | the real geometry; drag; a thick base |
+| `close` | one-block C-grid; each surface moves by up to half the gap, linearly from the leading edge | a fast answer for lift with a thin gap |
+
+**Measured:** both settle at Re 6.5 to 30 million; closed grids in 1400 to
+2000 iterations, kept bases in 1500 to 8000 (faster with
+`"grid_sequencing": 1`). The Clark Y example closes its 0.12 % gap. With a
+kept base, `cells_airfoil` and `cells_wake` are not the final counts: the
+base and wake blocks add cells, and `jaxrans mesh` prints the total.
 
 A `.hug` file gives the two corners explicitly: `1` (the element count), the
 point count, then `x y` rows from the lower to the upper trailing-edge corner,
@@ -61,13 +75,12 @@ The generated grid has two patches, `wall` and `farfield`. With a Reynolds
 number set, the wall defaults to no-slip and the far field to the
 characteristic condition, so `boundary_conditions` can be left out.
 
-**Grid Type.** A C-grid for viscous flow, sharp or blunt trailing edge; an
+**Grid type.** A C-grid for viscous flow, sharp or blunt trailing edge; an
 O-grid for inviscid flow.
 
-**Cells count.** For RANS, 256 round the airfoil, 64 along the wake and
+**Cell counts.** For RANS, 256 around the airfoil, 64 along the wake and
 96 to 128 outward is a reasonable first grid (40 to 50 thousand cells).
-Double `cells_airfoil`, `cells_wake` and `cells_normal` and halve
-`wall_spacing` to see how much the answer still depends on the grid.
+[Good practice](good-practice.md#1-the-grid) shows a three-grid study.
 
 **Wall spacing.** For RANS the first cell should sit at y+ of about 1.
 `jaxrans mesh` estimates the y+ of your spacing from a turbulent flat-plate
@@ -89,16 +102,15 @@ The RAE 2822 validation grid uses it with its boundary 20 to 38 chords away.
 ```json
 {
     "convective_fluxes": {"limiter": "none"},
-    "time_integration": {"solver": "implicit"},
     "implicit": {"max_relative_update": 0.2},
     "convergence": {"max_iters": 3000}
 }
 ```
 
-Use the implicit solver for any viscous case. The limiter: `none` for
-subsonic flow without shocks, `van_albada` for transonic RANS or high lift,
-`minmod` for inviscid shocks. `max_relative_update` keeps the first few
-hundred SA steps from overshooting.
+The limiter: `none` for subsonic flow without shocks, `van_albada` for
+transonic RANS or high lift, `minmod` for inviscid shocks.
+`max_relative_update` keeps the first few hundred SA steps from
+overshooting. The solver is the implicit one, the default for viscous cases.
 
 ## 4. Check the grid, then run
 
@@ -125,29 +137,34 @@ jaxrans run my_airfoil
 python scripts/plotting.py my_airfoil/results/clarky_sa      # quick-look PNGs, optional
 ```
 
-On a 4 GB laptop GPU the Clark Y takes 6 minutes (0.29 s per iteration; an
-A100 is several times faster). It stops after 1160 iterations, once the
-forces have settled:
+The Clark Y on one V100 (excerpt):
 
 ```
-settled after 1160 iterations, residual peak 1.704433e-05 -> 6.698344e-09 (3.41 orders from peak)
-CL = +0.801215   CD = +0.011022 (friction +0.007529)   CM = -0.075400
+case     clarky_sa: Clark Y, SA RANS: M 0.2, alpha 4 deg, Re 3e6
+flow     Mach 0.2, alpha 4 deg, sa_noft2
+         Re 3e+06 per grid unit (given), T 288.15 K, speed of sound 340.3 m/s, velocity 68.1 m/s
+grid     c_grid round clarky.dat: 256 + 2x64 wake x 96 cells, wall spacing 5e-06, far field 100; trailing-edge gap 0.0012 closed: 1 block(s), 36864 cells, 1 body(ies)
+         grid quality: 36864 cells, min area 9.74e-09, min angle 86.0 deg, max growth 1.24, max aspect 6.49e+03; ...
+method   implicit, flux hllc, limiter none, up to 3000 iterations
+    iter    res rho orders    res max      at x         y      CFL         CL         CD         CM   time s
+      20  8.955e-08   0.00  3.482e-05   -1.2021   -0.4537       13  +1.280574  +0.865320  -0.721072     25.3
+     ...
+    1180  6.004e-09   3.46  2.890e-08   -5.6122  -19.6571    1e+03  +0.801205  +0.011016  -0.075398     52.5
+result   settled after 1180 iterations, residual peak 1.713224e-05 -> 6.004034e-09 (3.46 orders from peak)
+         CL = +0.801205   CD = +0.011016 (friction +0.007529)   CM = -0.075398
+time     50.9 s, compile ~23.2 s, 23.48 ms/iteration
 ```
+
+It stops by itself once the forces have settled. The first 20 iterations
+include the compilation (about 20 seconds). The result folder holds
+`volume.cgns`, `surface.dat`, `history.csv` and `summary.json`
+([outputs](outputs.md)).
 
 ## 5. Convergence
 
-The residual and the forces are printed every block (and every iteration
-goes to `history.csv`), and the log ends with the reason the run stopped
-and the orders the residual dropped from its peak. A run whose
-forces have settled (CL, CD and CM each moving less than
-`convergence.forces_tol`, 1e-4, over the last quarter of the iterations)
-stops by itself and says `settled`; the residual has then usually dropped
-three to five orders, and the forces would not change in the digits shown
-if you went on. A smaller `forces_tol` asks for more digits; `null` turns the
-test off and runs to `tol` or `max_iters`. A run that ends at `max_iters`
-has not settled: raise `max_iters` first. A residual stuck at two or three
-orders with an oscillating CL usually means a separated or unsteady flow, or
-a grid that is too coarse at the trailing edge.
+How a run stops and how to judge it: [running cases](guide.md#when-a-run-stops)
+and [good practice](good-practice.md#3-judging-convergence). A run that hit
+`max_iters` close to settling continues with `--restart`.
 
 ## 6. A polar
 
@@ -169,4 +186,4 @@ unsteady.
 jaxrans run my_airfoil --set case.freestream.alpha_deg=8 --set case.domain.cells_normal=128
 ```
 
-The changed values are saved with the result.
+The changed values are saved with the result ([all options](guide.md#the-three-commands)).

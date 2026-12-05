@@ -12,7 +12,8 @@ directory. A sweep writes one such folder per point, plus a table.
 | `log.txt` | text | what the console printed |
 
 `jaxrans mesh CASE` writes `grid.cgns`: the same layout as `volume.cgns`, with
-grid-quality fields instead of flow fields.
+grid-quality fields instead of flow fields (below). `jaxrans run --restart`
+reads a result's `volume.cgns` to start from it.
 
 ## Opening the files
 
@@ -30,7 +31,7 @@ any spreadsheet.
 ```python
 from jaxrans.io.results import load_result, read_volume, read_surface
 
-saved = load_result("results/naca0012_sa")
+saved = load_result("examples/naca0012_sa/results/naca0012_sa")
 saved.summary["forces"]["cl"]            # the final coefficients
 saved.history["Res_Density"]             # one value per iteration
 saved.surface[0]["CoefPressure"]         # body 0, one value per wall face
@@ -40,18 +41,43 @@ blocks = read_volume(saved.volume)       # per block: "nodes" and the cell field
 `python scripts/plotting.py RESULT_DIR` draws quick-look PNGs (Mach and Cp
 fields, wall Cp and Cf, convergence) into `RESULT_DIR/figures/`.
 
-## Units
+## Units: what the solver writes
 
-Everything is nondimensional:
+**Every field and wall value is nondimensional**, as the solver computes it.
+Only the force coefficients and `CoefPressure`, `CoefFriction` are the usual
+coefficients. The scales are the freestream density `rho_inf`, speed of sound
+`a_inf`, temperature `T_inf`, and the grid's length unit (the chord, for a grid
+of unit chord):
 
-| quantity | divided by |
-|---|---|
-| density | freestream density |
-| velocity | freestream speed of sound (so the freestream speed is the Mach number) |
-| pressure | freestream density times speed of sound squared (freestream: `1/gamma`) |
-| temperature | freestream temperature |
-| lengths | the grid's unit (the chord, for a grid of unit chord) |
-| `CoefPressure`, `CoefFriction` | freestream dynamic pressure |
+| written | is | in the freestream |
+|---|---|---|
+| `Density` | rho / rho_inf | 1 |
+| `VelocityX/Y/Z` | V / a_inf | the Mach number (speed) |
+| `Pressure` | p / (rho_inf a_inf^2) | 1 / gamma (0.714 for air) |
+| `Temperature` | T / T_inf | 1 |
+| `WallShear` | tau_w / (rho_inf a_inf^2) | |
+| `X`, `Y`, `Z`, `WallDistance` | length / grid unit | |
+| `NuTildeRatio` | nu~ / nu_inf (SA variable over the freestream kinematic viscosity) | `freestream_nu_tilde_ratio` (3) |
+| `Mach`, `ViscosityEddyRatio`, `YPlus` | dimensionless already | |
+| `CoefPressure`, `CoefFriction` | (p - p_inf) / q_inf, tau_w / q_inf, with q_inf = rho_inf V_inf^2 / 2 | 0 |
+
+**To physical units**, multiply by the freestream values in `summary.json`
+(`freestream`): `temperature_K` always, and `pressure_Pa`, `density` and
+`length_unit_m` when the case gave `altitude_m` or `pressure_Pa`. With air,
+`a_inf = sqrt(1.4 * 287.05 * T_inf)`.
+
+| quantity | physical value | needs |
+|---|---|---|
+| temperature | `Temperature * T_inf` (K) | `temperature_K` |
+| velocity | `Velocity * a_inf` (m/s) | `temperature_K` |
+| pressure | `Pressure * gamma * p_inf` (Pa), or `Pressure * rho_inf a_inf^2` | `pressure_Pa` |
+| density | `Density * rho_inf` (kg/m^3) | `density` |
+| wall shear | `WallShear * gamma * p_inf` (Pa) | `pressure_Pa` |
+| lengths | `X * length_unit_m` (m) | `length_unit_m` |
+
+With only `reynolds` given, the pressure and density levels are not set (any
+pair with that Reynolds number gives the same flow): use `CoefPressure` and
+`p / p_inf = gamma * Pressure`.
 
 ## `volume.cgns` fields
 
@@ -62,22 +88,36 @@ All values are at cell centres.
 | `Density`, `VelocityX`, `VelocityY` (`VelocityZ` in 3D and 2.5D), `Pressure`, `Temperature` | the flow |
 | `Mach` | local Mach number |
 | `CoefPressure` | pressure coefficient |
-| `NuTildeRatio` | SA variable over its freestream value of the laminar viscosity, `nu~ / nu_inf` (SA only) |
+| `NuTildeRatio` | SA variable over the freestream kinematic viscosity, `nu~ / nu_inf` (SA only) |
 | `ViscosityEddyRatio` | eddy viscosity over laminar viscosity, `mu_t / mu` (SA only) |
 | `WallDistance` | distance to the nearest wall (viscous only) |
 | `Res_Density`, `Res_MomentumX`, ... | what is left of each equation: the cell's net flux |
 
 The residual fields show where the solution is not yet converged. When the
 residual stalls, look at where `Res_Density` is largest: a shock, a trailing
-edge, a bad cell.
+edge, a bad cell. They are each cell's net flux, not divided by its volume:
+compare places within one run, not values between runs or grids.
 
 The base also holds `ReferenceState` (Mach, angle of attack, Reynolds
 number, sweep).
 
+## `grid.cgns` quality fields
+
+Written by `jaxrans mesh`, per cell, with the grid's patches:
+
+| field | meaning | aim |
+|---|---|---|
+| `Volume` | cell area (2D) or volume (3D); not positive means folded | > 0 |
+| `MinAngle` | smallest angle between the cell's index directions, degrees | above 45 near walls, never below 20 |
+| `AspectRatio` | longest over shortest width | large is normal at walls; extreme values far from walls are not |
+| `Growth` | largest size ratio to a neighbour in the same block | below 1.2 near walls and shocks, never above 1.5 |
+
 ## `surface.dat` variables
 
 2D: one point per wall face (its midpoint), in order round each body from
-the trailing edge. 3D: one quadrilateral per wall face.
+the trailing edge. 3D: one quadrilateral per wall face. One zone per body;
+bodies are numbered by leading-edge position, front to back (a three-element
+airfoil: slat 0, main 1, flap 2).
 
 | variable | meaning |
 |---|---|
@@ -110,13 +150,25 @@ the trailing edge. 3D: one quadrilateral per wall face.
 
 `forces` (CL, CD, friction drag, CM, per body), `convergence` (exit reason,
 iterations, orders of residual drop, CL spread), `timing`, `grid` (source,
-cells, quality), `flow` (the resolved freestream), `case_files` (the two JSON
+cells, quality), `flow` (the solver's nondimensional freestream), `freestream`
+(the same in physical units: Reynolds number, temperature, and pressure,
+density, velocity and viscosity when known), `case_files` (the two JSON
 files as run, overrides included), `resolved` (every setting after defaults)
 and `provenance` (git commit, library versions, device).
+
+**The force coefficients.** Drag along the freestream velocity, lift normal
+to it, both over `q_inf` times the reference area (`domain.reference_area` in
+3D; in 2D per unit span, over `domain.reference_length`, 1 by default). CM is
+about `domain.moment_centre` (default the quarter chord), nose-up positive,
+over `q_inf` times area times length: pressure only in 2D, pressure and
+friction in 3D. `cd_friction` is the friction part of CD. With several bodies,
+`bodies` gives each one's CL, CD, CM, numbered as in `surface.dat`. Swept
+cases (2.5D) add `cy`, the spanwise force.
 
 ## Sweeps
 
 A sweep folder holds `sweep.csv`, one row per point (`Point, Alpha, Mach, CL,
 CD, CD_Friction, CM, Orders, Iterations, CL_Spread, Exit, Continued`),
 `sweep.json` (chains, timing, provenance), `log.txt`, and one result folder
-per point named `M0.7300_a+2.50`.
+per point named `M0.7300_a+2.50`. `Continued` is 1 when the point started
+from the previous point's solution, 0 when it started from the freestream.

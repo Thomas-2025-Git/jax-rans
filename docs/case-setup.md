@@ -10,7 +10,7 @@ are errors, and an error always names the key. Any section may carry a
 my_case/
     case.json
     numerical.json
-    my_airfoil.dat        (if the grid is generated from coordinates)
+    rae2822.dat           (the airfoil coordinates, when the grid is generated from a file)
 ```
 
 ## `case.json`
@@ -24,6 +24,8 @@ my_case/
     "turbulence": {"model": "sa_noft2"}
 }
 ```
+
+`airfoil` may also be a NACA 4-digit name, such as `naca0012`, which needs no file.
 
 ### `general`
 
@@ -64,6 +66,16 @@ A viscous case needs a Reynolds number. Give it **one** of three ways:
 metres, for a grid of unit chord. With none of `reynolds`, `altitude_m` and
 `pressure_Pa`, the case is inviscid (Euler).
 
+Two things that silently give wrong results:
+
+- **The Reynolds number is per grid unit.** Generated grids have unit chord.
+  A grid read from a file keeps its own units: a grid in millimetres needs
+  `"coordinate_scale": 0.001` (or the chord's inverse) in `domain`, or the
+  Reynolds number is off by that factor. `jaxrans mesh` prints the body's
+  extent: check that the chord is 1.
+- **Swept cases (2.5D):** `mach` and `reynolds` are those of the whole
+  freestream velocity, not of its part normal to the sweep line.
+
 The temperature matters through the viscosity law (Sutherland's law: the
 viscosity changes with the local temperature, which is significant in
 transonic flow). All temperatures are in **kelvin**.
@@ -84,8 +96,9 @@ outside 150 to 400 K and unusual Reynolds numbers.
 
 ### `turbulence`
 
-`model`: `none` (laminar, the default), `sa_noft2` (Spalart-Allmaras, the
-usual choice) or `sa_noft2_qcr` (SA with the quadratic constitutive relation,
+`model`: `none` (laminar, the default), `sa_noft2` (Spalart-Allmaras without
+the trip term, with the SA-neg treatment of negative values: the usual
+choice) or `sa_noft2_qcr` (the same with the quadratic constitutive relation,
 for corner flows). `freestream_nu_tilde_ratio` (default 3) is the SA variable
 in the freestream over the laminar viscosity.
 
@@ -97,26 +110,27 @@ conditions by default. See [boundary conditions](boundary-conditions.md).
 ## `numerical.json`
 
 An empty file `{}` gives the defaults: HLLC flux, second order with the
-minmod limiter, explicit Runge-Kutta stepping. For any viscous case set the
-implicit solver, which is far faster. A typical file:
+minmod limiter, the implicit Newton-Krylov solver for a viscous case (the
+explicit Runge-Kutta one for an inviscid case). A typical file for transonic
+RANS:
 
 ```json
 {
     "convective_fluxes": {"limiter": "van_albada"},
-    "time_integration":  {"solver": "implicit"},
     "implicit":          {"max_relative_update": 0.2},
-    "convergence":       {"max_iters": 6000}
+    "convergence":       {"max_iters": 6000, "grid_sequencing": 1}
 }
 ```
 
 | section | key | when to change it |
 |---|---|---|
 | `convective_fluxes` | `limiter` | `none` for subsonic viscous flow, `van_albada` with a shock and a boundary layer, `minmod` for Euler with shocks |
-| `time_integration` | `solver` | `implicit` (Newton-Krylov) for viscous cases; `explicit` (Runge-Kutta, the default) for Euler or testing |
+| `time_integration` | `solver` | rarely: `implicit` is the default for viscous cases, `explicit` for inviscid ones |
 | `implicit` | `max_relative_update` | 0.2 for RANS at incidence: limits how much a step may change the flow, preventing blow-ups at the start |
-| `implicit` | `krylov_subspace`, `krylov_restarts` | 30 and 3 for transonic flow at high incidence |
-| `convergence` | `max_iters`, `tol`, `forces_tol` | iteration budget; residual drop; force settling (null to disable) |
-| `convergence` | `grid_sequencing` | 1 or 2: start on coarser grids, for large cases |
+| `implicit` | `krylov_subspace`, `krylov_restarts` | 30 and 3 for transonic polars past about 4 degrees, where the default stalls; slower elsewhere |
+| `convergence` | `grid_sequencing` | 1: solve first on a grid with half the nodes each way; 1.6 to 2.4 times faster on generated C-grids. If a case does not settle with it, run without |
+| `convergence` | `max_iters`, `tol` | iteration budget; residual drop at which a run is converged |
+| `convergence` | `forces_tol`, `settle_orders` | a run stops as settled when CL, CD and CM vary less than `forces_tol` (1e-4) and the residual is `settle_orders` (2) orders down; `null` disables it |
 
 [Good practice](good-practice.md) gives the settings per flow type.
 
@@ -127,5 +141,5 @@ jaxrans mesh my_case
 ```
 
 prints the flow in physical units, the patches with their conditions, the
-grid quality, the estimated `y+`, and warnings, and writes `grid.cgns`.
-Fix every warning you do not understand before solving.
+bodies and their extent, the grid quality, the estimated `y+`, and warnings,
+and writes `grid.cgns`. Understand every warning before solving.

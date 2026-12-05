@@ -1,113 +1,140 @@
 # Good practice
 
-What to check and choose so that a result can be trusted. Each point says
-what to do and why.
+What to check and choose so that a result can be trusted. Values marked
+**measured** come from runs of this code; the others are standard CFD
+guidance.
 
-## Before solving: the grid
+## 1. The grid
 
-Run `jaxrans mesh CASE` and read the report. Open `grid.cgns` in ParaView
-and colour by `AspectRatio`, `Growth` and `MinAngle`.
+Run `jaxrans mesh CASE` and read the report. Open `grid.cgns` in ParaView and
+colour by `AspectRatio`, `Growth` and `MinAngle` ([outputs](outputs.md)).
 
 | check | aim | why |
 |---|---|---|
-| first-cell height (RANS) | `y+` about 1 (the report estimates it and suggests a spacing) | SA is integrated to the wall; with `y+` above 2 to 3 the skin friction and the separation point are wrong |
+| first-cell height (RANS) | `y+` about 1 | SA is integrated to the wall; with `y+` above 2 to 3 the skin friction and the separation point are wrong |
 | growth between neighbouring cells | below 1.2 near walls and shocks, never above 1.5 | sudden size changes add numerical error and slow convergence |
 | cell angles | above 45 degrees near the wall, never below 20 | skewed cells degrade the gradients |
-| far field | 100 chords; with `point_vortex`, 20 to 50 chords are enough | a near outer boundary changes lift by several counts |
-| cells along the wall | 200 or more round an airfoil, clustered at leading and trailing edges | Cp peaks and shocks need them |
+| far field | 100 chords; with `"model": "point_vortex"`, 20 to 50 chords | a near outer boundary changes the lift by several counts |
+| cells along the wall | 200 or more around an airfoil, clustered at the leading and trailing edges | suction peaks and shocks need them |
 
-Use a sequence of three grids (each with about twice the cells in each
-direction) at least once for a new kind of case. The difference between the
-two finest grids is your discretization error.
+**First-cell height.** `jaxrans mesh` estimates `y+` from a flat-plate
+correlation and suggests a `wall_spacing` (in chords). As a start, `y+ ≈ 1`
+needs about `5e-6` at Re 6.5 million and `1e-6` at Re 30 million. After a
+run, check the real value: the `YPlus` column of `surface.dat`. It is
+largest under the suction peak, often 2 to 3 times the estimate.
 
-**Generated C-grids.** `wall_spacing` is the first-cell height in chords.
-For a quick estimate, `y+ ≈ 1` needs about `5e-6` at Re 6.5 million and
-`1e-6` at Re 30 million.
+**Grid convergence.** For a new kind of case, run three grids, each with
+twice the cells of the last in each direction and half the wall spacing:
 
-## Choosing the numerics
+```bash
+jaxrans run my_case --out results/coarse --set case.domain.cells_airfoil=128 --set case.domain.cells_wake=32 \
+    --set case.domain.cells_normal=48 --set case.domain.wall_spacing=1e-5
+jaxrans run my_case --out results/medium --set case.domain.cells_airfoil=256 --set case.domain.cells_wake=64 \
+    --set case.domain.cells_normal=96 --set case.domain.wall_spacing=5e-6
+jaxrans run my_case --out results/fine --set case.domain.cells_airfoil=512 --set case.domain.cells_wake=128 \
+    --set case.domain.cells_normal=192 --set case.domain.wall_spacing=2.5e-6
+```
 
-| flow | `limiter` | `solver` | other settings |
-|---|---|---|---|
-| subsonic, attached | `none` | `implicit` | defaults |
-| transonic (a shock) | `van_albada` | `implicit` | `"max_relative_update": 0.2` |
-| shock with derivatives wanted | `van_albada_smooth` | `implicit` | as above |
-| high incidence, separation | `van_albada` | `implicit` | `"max_relative_update": 0.2`; for transonic polars, `"krylov_subspace": 30, "krylov_restarts": 3` |
-| Euler (inviscid) | `minmod` or `van_albada` | `implicit` or `explicit` | defaults |
+Compare CL and CD in each `summary.json`. The change from medium to fine is
+an estimate of the medium grid's discretization error. Drag usually needs
+the finer grids.
 
-`minmod` holds shocks but stalls viscous convergence at a few orders: prefer
-`van_albada` with a boundary layer.
+## 2. The numerics
 
-## Blunt trailing edges and high Reynolds numbers
+| flow | `limiter` | other settings |
+|---|---|---|
+| subsonic, attached | `none` | defaults |
+| transonic (a shock) | `van_albada` | `"implicit": {"max_relative_update": 0.2}` |
+| shock, with derivatives wanted | `van_albada_smooth` | as above |
+| high incidence, separation | `van_albada` | as above |
+| Euler (inviscid) | `minmod` or `van_albada` | defaults |
 
-A generated C-grid keeps a blunt base (`"trailing_edge": "as_given"`, the
-default) with a block off the base and one in the wake, graded to meet the
-grid round the airfoil. Measured on NACA 0012 and VR-15 sections with 0.24 to
-0.25 % bases, SA, M 0.2 to 0.84, Re 6.5 to 30 million, every case from the
-freestream (one V100):
+The implicit solver is the default for viscous cases, the explicit one for
+inviscid cases. `minmod` holds shocks but stalls viscous convergence at a
+few orders: prefer `van_albada` with a boundary layer.
 
-- Every case settled with the defaults, 4.6 to 5.5 orders down; at Re 30
-  million they take 4500 to 8000 iterations.
-- `"convergence": {"grid_sequencing": 1}` (first on a grid with half the
-  nodes each way) cut the time 1.6 to 2.4 times on 7 of these 8 cases, with
-  the same forces; on one (VR-15, Re 30 million, subsonic) it did not settle
-  in 8000 iterations. Try it first; if a case does not settle, run it
-  without.
-- `krylov_subspace` 30 with `krylov_restarts` 3 halved the iterations but
-  took 1.3 to 4 times longer: not worth it on these cases.
-- A thick base (1 % of the chord) sheds vortices: the lift then moves in the
-  fourth decimal and the largest residual sits in the wake behind the base.
-  A steady solution is an approximation there; the forces are still usable.
-- Closing the trailing edge (`"trailing_edge": "close"`) gives a single-block
-  grid that converges in 1500 to 2000 iterations; it changes the geometry by
-  at most half the gap.
+**Speed (measured).**
 
-**When nothing settles.** NACA 2412 with a 1 % base at M 0.73 and 2.3 degrees
-(lift about 0.65, well past buffet onset) did not settle with any setting,
-and its lift depended on the settings. Such a flow is unsteady: a steady
-solver cannot give its answer. Signs: the lift wanders by more than 0.01,
-the largest residual stays at the shock, the CFL stops growing.
+- `"convergence": {"grid_sequencing": 1}` solves first on a grid with half
+  the nodes each way. On generated C-grids it was 1.6 to 2.4 times faster in
+  7 of 8 cases, with the same forces. If a case does not settle with it, run
+  it without.
+- `"implicit": {"krylov_subspace": 30, "krylov_restarts": 3}` makes each
+  iteration 2 to 3 times more expensive. It paid off only on transonic
+  polars past about 4 degrees (RAE 2822: every angle to 7 degrees settled,
+  where the default stalled at 5 and 6). Elsewhere it was slower.
 
-## Judging convergence
+## 3. Judging convergence
 
-A run stops as:
+A run stops as `converged` (the residual fell by `convergence.tol`),
+`settled` (CL, CD and CM each moved less than `convergence.forces_tol` over
+the last quarter of the run, with the residual at least
+`convergence.settle_orders`, 2, orders down), or one of `max_iters`,
+`stalled`, `non_finite`, `interrupted` ([running cases](guide.md#when-a-run-stops)).
 
-- `converged`: the density residual fell by `convergence.tol` from its peak;
-- `settled`: CL, CD and CM each varied by less than `convergence.forces_tol`
-  over the last quarter of the run, with the residual at least
-  `convergence.settle_orders` (2) orders below its peak, so forces frozen on
-  an unconverged field do not count;
-- `max_iters`, `stalled` or `non_finite`: not converged.
+A `settled` run is a usable answer: its forces have stopped changing, and
+the residual is low enough that they are not frozen on an unconverged
+field. **Measured**: transonic RANS with `van_albada` typically settles 2.5
+to 3.5 orders down, with forces that do not change if it goes on. Between 2
+and 3 orders, look before trusting the drag:
 
-A `settled` run is a usable answer when the residual has also dropped by at
-least 3 to 4 orders. Check:
+1. `history.csv`: `CL` and `CD` flat over the last few hundred iterations,
+   `Res_Density` not rising.
+2. Where the largest residual sits (`Res_Max_X/Y` in `history.csv`, or
+   `Res_Density` in `volume.cgns`): at a shock or in a wake it is usually
+   harmless; on the wall or in a bad cell, it is not.
+3. `summary.json`: `orders_dropped`, `cl_spread`.
 
-1. `history.csv`: `Res_Density` falling, `CL` and `CD` flat over the last
-   few hundred iterations.
-2. `summary.json`: `orders_dropped`, `cl_spread`.
-3. When the residual stalls, open `volume.cgns` and look at `Res_Density`:
-   it shows where the solution is still moving (shock foot, trailing edge,
-   separated region, a bad cell).
+A run that hit `max_iters` close to settling can continue from where it
+stopped: `jaxrans run CASE --restart RESULT_DIR --set numerical.convergence.max_iters=...`.
 
-A residual that oscillates while CL keeps moving often means the flow is
-physically unsteady (buffet, massive separation). A steady solver cannot
-converge such a case.
-
-## Sweeps
+## 4. Sweeps
 
 Use `jaxrans sweep` for polars and Mach sweeps. Each point starts from the
-previous one, which saves about a third of the iterations on attached flow.
-Near separation, the branch followed can depend on where a point starts: run
-the last points again with `--cold` and compare.
+previous one's solution, which saves about a third of the iterations on
+attached flow (**measured**, RAE 2822). Near separation, the solution reached
+can depend on where a point starts: run the last points again with `--cold`
+and compare.
 
-## Troubleshooting
+## 5. Special cases
+
+**Blunt trailing edges (measured).** A generated C-grid keeps a blunt base
+(`"trailing_edge": "as_given"`, the default) with a block off the base and
+one in the wake, graded to meet the grid around the airfoil. On NACA 0012 and
+VR-15 sections with 0.24 to 0.25 % bases, SA, M 0.2 to 0.84, Re 6.5 to 30
+million, every case from the freestream:
+
+- every case settled with the defaults, 4.6 to 5.5 orders down; at Re 30
+  million in 4500 to 8000 iterations;
+- `grid_sequencing` 1 was 1.6 to 2.4 times faster on 7 of the 8;
+- the larger linear solver was 1.3 to 4 times slower;
+- closing the trailing edge (`"trailing_edge": "close"`, the geometry moved
+  by at most half the gap) gives a one-block grid that settled in 1400 to
+  2000 iterations.
+
+A thick base (1 % of the chord) sheds vortices: the lift then moves in the
+fourth decimal and the largest residual sits in the wake behind the base.
+The steady solution is an approximation there; the forces are still usable.
+
+**Unsteady flow.** Past buffet onset or with massive separation the flow is
+unsteady, and a steady solver cannot give its answer. Signs: the lift
+wanders by more than 0.01 over hundreds of iterations, the largest residual
+stays at the shock or in the separated region, the CFL stops growing.
+(**Measured**: NACA 2412 with a 1 % base at M 0.73 and 2.3 degrees did not
+settle with any setting, and its lift depended on the settings.)
+
+## 6. Troubleshooting
 
 | symptom | likely cause | try |
 |---|---|---|
-| residual stalls 2 to 3 orders down, CL steady | limiter switching back and forth at a shock | `van_albada` instead of `minmod`; accept if CL and CD have settled |
-| residual stalls, `Res_Max` at the trailing edge | blunt trailing edge poorly resolved, or a bad cell there | check `Growth` and `AspectRatio` there in `grid.cgns`; more `cells_wake` |
-| `stalled` | every step rejected: the state left the physical range | `"max_relative_update": 0.2`, lower `cfl` |
+| residual stalls 2 to 3 orders down, forces steady | limiter switching at a shock | `"convective_fluxes": {"limiter": "van_albada"}` instead of `minmod`; accept if CL and CD have settled |
+| lift wanders slowly, largest residual at the shock or in a separated region | probably unsteady flow | compare with `--cold`; treat the case as not converged |
+| largest residual at the trailing edge | trailing edge poorly resolved, or a bad cell there | check `Growth` and `AspectRatio` there in `grid.cgns`; more `cells_wake`, smaller `trailing_edge_spacing` |
+| `stalled` | every step rejected: the state left the physical range | `"implicit": {"max_relative_update": 0.2, "cfl": 5}` |
 | `non_finite` | the solution blew up | as above; check the grid for folded or very skewed cells |
-| CFL stays low (`history.csv`) | the linear solve does not converge | `"krylov_subspace": 30, "krylov_restarts": 3` |
-| transonic high-incidence points hit `max_iters` | linear solve too weak | `"krylov_subspace": 30, "krylov_restarts": 3` |
-| skin friction noisy, separation early | first cell too thick | lower `wall_spacing` (the header shows the estimated `y+`) |
-| lift depends on the far-field distance | outer boundary too close | `far_field` 100, or `"model": "point_vortex"` |
+| CFL stays low, `Linear_Reduction` near 1 (`history.csv`) | the linear solve does not converge | `"implicit": {"krylov_subspace": 30, "krylov_restarts": 3}` |
+| transonic points at high incidence hit `max_iters` | linear solve too weak | as above |
+| `max_iters` with forces almost settled | too few iterations | `--restart RESULT_DIR` with a larger `max_iters` |
+| blunt trailing edge at high Reynolds number is slow | many iterations on the fine grid | `"convergence": {"grid_sequencing": 1}` |
+| skin friction noisy, separation too early | first cell too thick | lower `wall_spacing`; check `YPlus` in `surface.dat` |
+| lift depends on the far-field distance | outer boundary too close | `far_field` 100, or `"model": "point_vortex"` on the far field |

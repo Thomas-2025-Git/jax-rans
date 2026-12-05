@@ -105,7 +105,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `solver` | string | `explicit` | `explicit` (multistage Runge-Kutta, local time step) or `implicit` (Newton-Krylov; use it for viscous cases); one of `explicit`, `implicit` |
+| `solver` | string | `implicit` for a viscous case, `explicit` for an inviscid one | `implicit` (Newton-Krylov) or `explicit` (multistage Runge-Kutta, local time step); one of `explicit`, `implicit` |
 | `rk_scheme` | string | `rk5_jameson` | explicit path; one of `euler`, `rk4_jameson`, `rk5_jameson` |
 | `cfl` | number | `1.5` | explicit path |
 

@@ -11,21 +11,74 @@ A case is a directory with two files:
 ## The three commands
 
 ```bash
-jaxrans mesh  CASE        # build the grid, report it, write grid.cgns; no solve
-jaxrans run   CASE        # solve one case (jaxrans CASE does the same)
-jaxrans sweep CASE --alpha START STOP STEP [--mach M1 M2 ...]
+jaxrans mesh  CASE [options]     # build the grid, report it, write grid.cgns; no solve
+jaxrans run   CASE [options]     # solve one case
+jaxrans sweep CASE [options]     # solve many angles and Mach numbers
 ```
 
-Options shared by all three:
+`CASE` is the case directory (the one holding `case.json` and
+`numerical.json`). `jaxrans CASE` is short for `jaxrans run CASE`.
+`jaxrans COMMAND --help` prints the options below.
 
-| option | effect |
+### Options of every command
+
+| option | value | default | what it does |
+|---|---|---|---|
+| `--set` | `FILE.SECTION.KEY=VALUE` | none | Changes one key of the case files for this run only; the files on disk are untouched, the changed values are saved in `summary.json`. `FILE` is `case` or `numerical`. `VALUE` is read as JSON (`12`, `1e-6`, `null`, `[0.25, 0]`, `true`), else as text (`van_albada`). Repeat it to change several keys. Example: `--set case.freestream.alpha_deg=12 --set numerical.convergence.max_iters=8000` |
+| `--out` | a directory | `<case>/results/<case_name>` (`<case_name>_sweep` for a sweep) | Where the results go; created if missing. Files already there are overwritten. The default root is the case's `general.save_path` |
+| `-h`, `--help` | | | Prints the options and stops |
+
+### `jaxrans mesh`
+
+Only the options above. Builds the grid exactly as a run would, prints the
+flow in physical units, every patch with its condition and face count, each
+body's extent, the grid quality and warnings (including the estimated `y+`),
+and writes `grid.cgns` with the quality fields per cell. It solves nothing.
+
+### `jaxrans run`
+
+| option | value | default | what it does |
+|---|---|---|---|
+| `--restart` | a result directory | none (start from the freestream) | Starts from a written result (its `volume.cgns`) instead of the freestream: to add iterations to a run that hit `max_iters` (raise `max_iters` with `--set`), or to start nearby conditions (another angle or Mach number, via `--set`) from an old solution. The result must be on the same grid; grid sequencing is skipped |
+| `--devices` | a number N | 1 | Splits this one case over N GPUs, in slabs along the grid's first index: for grids too large or too slow for one GPU. The first grid index (ghost cells included) must divide by N |
+| `--quiet` | | off | No line per block while iterating; the header and the final summary are still printed, and `log.txt` and `history.csv` are still written |
+
+Example: `jaxrans run examples/rae2822_transonic_sa --restart examples/rae2822_transonic_sa/results/rae2822_transonic_sa --set numerical.convergence.max_iters=4000 --out results/rae_more`
+
+### `jaxrans sweep`
+
+| option | value | default | what it does |
+|---|---|---|---|
+| `--alpha` | `START STOP STEP` (degrees) | the case's `alpha_deg` only | The angles START, START+STEP, ... up to STOP included. A negative STEP sweeps down (`--alpha 10 -2 -1`). A negative START is fine (`--alpha -2 10 1`) |
+| `--mach` | one or more Mach numbers | the case's `mach` only | The Mach numbers, in the order given (`--mach 0.70 0.72 0.74`) |
+| `--cold` | | off | Every point starts from the freestream instead of the previous point's solution. Each point then forms its own chain, so the points can run side by side |
+| `--split` | a number N | 1 | Cuts each chain into N shorter chains that run side by side: more points at once, fewer started from a neighbour. Pays only when one case leaves the GPU partly idle (small grids) |
+| `--devices` | a number N | all visible GPUs, at most one per chain | How many GPUs the chains are spread over |
+| `--quiet` | | off | No line per block and point while iterating; the final table is still printed |
+
+How `--alpha` and `--mach` combine into chains (points in a chain run one
+after another, each starting from the previous one's solution; chains run
+side by side):
+
+| given | chains |
 |---|---|
-| `--set FILE.SECTION.KEY=VALUE` | change one key for this run, e.g. `--set case.freestream.alpha_deg=12`; repeatable |
-| `--out DIR` | where results go (default: `<case>/results/<case_name>`, `_sweep` added for a sweep) |
+| `--alpha` only | one chain: the angles at the case's Mach number |
+| `--mach` only | one chain: the Mach numbers at the case's angle |
+| both, several angles | one alpha chain per Mach number |
+| `--cold` | every point a chain of its own |
 
-`run` also takes `--devices N` (split one large case over N GPUs) and
-`--quiet` (no lines while iterating). `sweep` takes `--split`, `--cold`,
-`--devices` and `--quiet` (below).
+Example: `jaxrans sweep examples/rae2822_transonic_sa --alpha -2 6 1 --mach 0.70 0.73 --out results/rae_polars`
+(two polars of nine angles, side by side).
+
+### Ctrl-C and exit status
+
+Ctrl-C stops a run cleanly: it still writes its result folder, with the exit
+reason `interrupted`, so you can look at it and `--restart` from it. An
+interrupted sweep writes nothing.
+
+The command returns 0 when every run converged or settled, 1 when one did
+not, 2 for an input error (the message names the key), 130 when
+interrupted.
 
 Always run `jaxrans mesh` on a new case first: it prints the patches and
 their conditions, the bodies, the grid quality, the estimated `y+`, and any
@@ -39,14 +92,16 @@ quality, the method, and warnings. Then one line per block of iterations:
 
 ```
     iter    res rho orders    res max      at x         y      CFL         CL         CD         CM   time s
-     300  1.946e-08   3.42  9.255e-08   14.9334   17.5086     1e+03  +0.017568  +0.055309  +0.008931    280.6
+    1200  1.705e-07   2.81  1.464e-06    0.6536    0.0706      500  +0.722721  +0.012769  -0.090018     51.6
 ```
+
+(RAE 2822, M 0.73, SA: the largest residual sits at the shock on the upper surface.)
 
 | column | meaning |
 |---|---|
 | `res rho` | L2 norm of the density residual (what convergence is judged on) |
 | `orders` | how far it has fallen from its peak, in powers of ten |
-| `res max`, `at x y` | the largest residual of any cell, and where it is |
+| `res max`, `at x y` | the largest residual of any cell, and where it is: it shows where the solution is still changing (a shock, a trailing edge, a bad cell). It is each cell's net flux, not divided by the cell's size, so early in a run a large cell far out can hold it |
 | `CFL` | the pseudo-time step; it grows while the solver succeeds |
 | `CL`, `CD`, `CM` | the force coefficients now |
 
@@ -65,14 +120,15 @@ At the first of:
 | `max_iters` | `convergence.max_iters` reached |
 | `stalled` | a whole block of iterations changed nothing (every step rejected) |
 | `non_finite` | the solution blew up |
+| `interrupted` | Ctrl-C (the result is still written) |
 
-The command's exit status is 0 for `converged` or `settled`, 1 otherwise.
 [Good practice](good-practice.md) says how to judge a run.
 
-`convergence.grid_sequencing = n` solves first on the grid coarsened `n`
-times (every other node each time), and starts each finer grid from the
-coarser solution: fewer iterations on a fine grid. Block cell counts must
-stay even.
+**Grid sequencing.** `"convergence": {"grid_sequencing": 1}` solves first on
+the grid with every other node, then starts the case's grid from that
+solution. On generated C-grids it was 1.6 to 2.4 times faster with the same
+forces; if a case does not settle with it, run without. Every block's cell
+counts must be even: some grids read from files (JAXA's 30P30N) are refused.
 
 ## Sweeps: polars and Mach sweeps
 
@@ -89,44 +145,41 @@ Mach number. Each point starts from the previous point's solution
 flow. A point that fails is not used to start the next one. Each point stops
 by the same tests as a single run.
 
-All chains run side by side in one compiled batch on the GPU(s).
-
-| option | effect |
-|---|---|
-| `--cold` | every point starts from the freestream (no continuation) |
-| `--split N` | cut each chain in N, run side by side: worth it only when one case leaves the GPU idle (small grids) |
-| `--devices N` | spread the chains over N GPUs |
+Several chains run side by side on the GPU(s) ([below](#how-runs-use-the-gpus)).
 
 Near separation, the solution reached can depend on where a point starts:
-compare the last points with `--cold`. For transonic polars past the onset
-of separation, a larger linear solver helps:
-
-```bash
-jaxrans sweep examples/rae2822_transonic_sa --alpha 2 7 1 \
-    --set numerical.implicit.krylov_subspace=30 --set numerical.implicit.krylov_restarts=3
-```
-
-On RAE 2822 (one A100) this settled every angle from 2.31 to 7 degrees in 2
-to 7 times fewer iterations; with the default (10 vectors, 2 restarts), 5 and
-6 degrees did not settle. It is not the default because each iteration costs
-2 to 3 times more: subsonic cases ran about twice as long.
+compare the last points with `--cold`. Transonic polars past about 4 degrees
+may need a larger linear solver (`krylov_subspace` 30, `krylov_restarts` 3;
+see [good practice](good-practice.md)).
 
 The sweep writes `sweep.csv` (a row per point) and a result folder per point
 ([outputs](outputs.md)).
 
-## Several GPUs
+## How runs use the GPUs
 
-- **A sweep** spreads its chains over all visible GPUs.
-- **One large case**: `jaxrans run CASE --devices 4` splits the grid in four
-  slabs along its first index, one per GPU. The first grid index (ghost
-  cells included) must divide by the number of devices. On four V100s the
-  ONERA M6 (1.08 million cells) ran 1.8 times faster than on one.
+| command | GPUs | what runs at the same time |
+|---|---|---|
+| `jaxrans run CASE` | 1 | one case |
+| `jaxrans run CASE --devices 4` | 4 | one case, its grid cut into 4 slabs along its first index, one per GPU |
+| `jaxrans sweep` with **one** chain (a polar at one Mach number) | 1 | one point at a time: each angle starts from the previous one's solution |
+| `jaxrans sweep` with **several** chains (several Mach numbers, `--split N`, or `--cold`) | up to all visible, at most one per chain | the chains, batched in one compiled program; inside a chain, one point after another |
+
+- **One case on several GPUs** is for grids too large or too slow for one.
+  The first grid index (ghost cells included) must divide by the number of
+  devices. On four V100s the ONERA M6 (1.08 million cells) ran 1.8 times
+  faster than on one.
+- **Batching chains** pays when one case does not fill a GPU (small 2D
+  grids): several chains cost less than the same points one by one. A 2D
+  grid of 20 to 50 thousand cells already keeps a GPU busy, so there a long
+  polar is fastest as one chain, and `--split` mostly trades continuation
+  for nothing.
+- Choose the GPUs with `CUDA_VISIBLE_DEVICES`, e.g.
+  `CUDA_VISIBLE_DEVICES=0,1 jaxrans sweep ...`.
 
 ## From Python
 
 ```python
-from jaxrans import load_case, run
-from jaxrans.io.monitor import RunLog
+from jaxrans import RunLog, load_case, run
 
 case = load_case("examples/naca0012_sa", overrides=("case.freestream.alpha_deg=12",))
 result = run(case, log=RunLog())          # RunLog() prints; leave it out for silence
@@ -141,25 +194,13 @@ sweep = run_sweep(case, [[Point(a, 0.15) for a in (0, 4, 8, 12)]])
 sweep.write("results/naca0012_polar")
 ```
 
-`run(case, grid, initial=previous.U)` restarts a run from a solution on the
-same grid.
+`run(case, grid, initial=previous.U)` starts a run from a solution on the
+same grid; `jaxrans.io.results.read_state(RESULT_DIR, grid, gamma)` reads one
+from a result folder.
 
 ## Examples
 
-| example | flow | grid |
-|---|---|---|
-| `naca0012_euler` | Euler, M 0.8, 1.25 deg | generated O-grid |
-| `naca0012_laminar` | laminar, M 0.5, 1 deg, Re 5000 | generated C-grid |
-| `clarky_sa` | SA RANS, M 0.2, 4 deg, Re 3e6 | C-grid round a downloaded coordinate file |
-| `naca0012_blunt_sa` | swept SA RANS, M 0.8, 1.25 deg, Re 6e6, blunt trailing edge | generated three-block C-grid |
-| `naca0012_sa` | SA RANS, M 0.15, 10 deg, Re 6e6 | NASA TMR C-grid from file |
-| `rae2822_transonic_sa` | transonic SA RANS, M 0.729, 2.31 deg, Re 6.5e6 | NASA NPARC C-grid from file |
-| `rae2822_swept_sa` | swept transonic SA RANS (2.5D) | generated C-grid |
-| `flatplate_sa` | SA RANS boundary layer, M 0.2, Re 5e6 | NASA TMR flat-plate grid |
-| `30p30n_sa` | three-element high lift, M 0.17, 5.5 deg, Re 1.71e6 | JAXA 117-block grid from file |
-| `main_flap_sa` | two-element high lift, M 0.17, 5.5 deg, Re 1.71e6 | generated multi-element grid |
-| `onera_m6_sa` | 3D transonic wing | grid from file |
-
-Grids read from files are not in the repository; `data/grids/README.md`
-says where to download each. The validation cases in `validation/cases/`
-run the same way.
+The [examples](https://github.com/giovannicatalani/jax-rans/tree/main/examples)
+cover Euler, laminar and RANS, sharp and blunt trailing edges, swept
+sections, multi-element airfoils and a 3D wing; their README lists the flow
+and grid of each, and which grids must be downloaded.
