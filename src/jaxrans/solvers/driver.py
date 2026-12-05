@@ -39,6 +39,7 @@ class ExitReason:
     MAX_ITERS = "max_iters"
     NON_FINITE = "non_finite"
     STALLED = "stalled"
+    INTERRUPTED = "interrupted"
 
 
 @dataclass
@@ -147,7 +148,8 @@ def run_to_steady(
     does not change at all stops that case as ``STALLED``: no step was
     taken. ``finite_check(state)`` is an optional device-side health test.
     ``devices`` split a batch of cases, ``slabs`` one case (the step's own,
-    ``numerics/slabs.py``).
+    ``numerics/slabs.py``). Ctrl-C stops the run as ``INTERRUPTED`` with the
+    state of the last completed block.
     """
     shardings = slab_shardings(state, slabs) if slabs else None
     if shardings is not None:
@@ -164,40 +166,53 @@ def run_to_steady(
     peak = reasons = None
     started = time.perf_counter()
     first_block = float("nan")
-    for b in range(n_blocks):
-        state, out = block(state)
-        if isinstance(out, Monitors):
-            out = Monitors(*(np.asarray(m) for m in out))
-            reports.append(out)
-        else:
-            out = np.asarray(out)
-        block_residual = residual_of(out)
-        if b == 0:
-            first_block = time.perf_counter() - started
-        blocks.append(block_residual)
-        stop = on_block(b, state, out) if on_block is not None else False
+    interrupted = False
+    try:
+        for b in range(n_blocks):
+            state, out = block(state)
+            if isinstance(out, Monitors):
+                out = Monitors(*(np.asarray(m) for m in out))
+                reports.append(out)
+            else:
+                out = np.asarray(out)
+            block_residual = residual_of(out)
+            if b == 0:
+                first_block = time.perf_counter() - started
+            blocks.append(block_residual)
+            stop = on_block(b, state, out) if on_block is not None else False
 
-        columns = block_residual.reshape(block_residual.shape[0], -1)   # (block, n_cases)
-        if peak is None:
-            peak = np.zeros(columns.shape[1])
-            reasons = np.full(columns.shape[1], ExitReason.MAX_ITERS, dtype=object)
-        finite = np.where(np.isfinite(columns), columns, 0.0)
-        peak = np.maximum(peak, finite.max(axis=0))
-        last = columns[-1]
-        running = reasons == ExitReason.MAX_ITERS
-        failed = ~np.all(np.isfinite(columns), axis=0)
-        if finite_check is not None and not bool(finite_check(state)):
-            failed[:] = True
-        reasons[running & failed] = ExitReason.NON_FINITE
-        reasons[running & ~failed & (peak > 0) & (last <= tol * peak)] = ExitReason.CONVERGED
-        # A whole block with bitwise the same residual: no step was accepted
-        # (the state is frozen), which would also look settled.
-        frozen = (len(columns) > 1) & np.all(columns == columns[0], axis=0)
-        reasons[(reasons == ExitReason.MAX_ITERS) & frozen] = ExitReason.STALLED
-        if stop:
-            reasons[reasons == ExitReason.MAX_ITERS] = ExitReason.SETTLED
-        if not np.any(reasons == ExitReason.MAX_ITERS):
-            break
+            columns = block_residual.reshape(block_residual.shape[0], -1)   # (block, n_cases)
+            if peak is None:
+                peak = np.zeros(columns.shape[1])
+                reasons = np.full(columns.shape[1], ExitReason.MAX_ITERS, dtype=object)
+            finite = np.where(np.isfinite(columns), columns, 0.0)
+            peak = np.maximum(peak, finite.max(axis=0))
+            last = columns[-1]
+            running = reasons == ExitReason.MAX_ITERS
+            failed = ~np.all(np.isfinite(columns), axis=0)
+            if finite_check is not None and not bool(finite_check(state)):
+                failed[:] = True
+            reasons[running & failed] = ExitReason.NON_FINITE
+            reasons[running & ~failed & (peak > 0) & (last <= tol * peak)] = ExitReason.CONVERGED
+            # A whole block with bitwise the same residual: no step was accepted
+            # (the state is frozen), which would also look settled.
+            frozen = (len(columns) > 1) & np.all(columns == columns[0], axis=0)
+            reasons[(reasons == ExitReason.MAX_ITERS) & frozen] = ExitReason.STALLED
+            if stop:
+                reasons[reasons == ExitReason.MAX_ITERS] = ExitReason.SETTLED
+            if not np.any(reasons == ExitReason.MAX_ITERS):
+                break
+    except KeyboardInterrupt:
+        # Ctrl-C: stop between (or inside) blocks with the last completed
+        # block's state, so the caller can still write what it has.
+        interrupted = True
+    if reasons is None:
+        reasons = np.full(1, ExitReason.INTERRUPTED, dtype=object)
+    elif interrupted:
+        reasons[reasons == ExitReason.MAX_ITERS] = ExitReason.INTERRUPTED
+    # A block interrupted half-way left its residuals unrecorded and its state
+    # unassigned: the lists and the state agree.
+    reports = reports[:len(blocks)]
 
     residual = np.concatenate(blocks) if blocks else np.zeros(0, dtype=np.float64)
     failures = [r for r in reasons if r not in (ExitReason.CONVERGED, ExitReason.SETTLED)]

@@ -32,7 +32,7 @@ from .io.monitor import RunLog, write_history_csv
 from .io.results import HISTORY, SUMMARY, SURFACE, VOLUME, config_record, write_summary, write_surface, write_volume
 from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit
-from .solvers.driver import ConvergenceHistory, run_to_steady
+from .solvers.driver import ConvergenceHistory, ExitReason, run_to_steady
 from .solvers.monitors import Monitors
 
 
@@ -246,6 +246,8 @@ def run(case: Case, grid: Atlas | None = None, log: RunLog | None = None, device
         r = _march(case, coarse, log, start)
         levels.append({"cells": coarse.cells, "iterations": r.history.n_iters, "seconds": r.seconds,
                        "exit_reason": r.history.reason, "cl": r.forces.cl, "cd": r.forces.cd})
+        if r.history.reason == ExitReason.INTERRUPTED:          # Ctrl-C: the coarse grid's result
+            return replace(r, levels=tuple(levels[:-1]), table=log.table())
         start = (r.U, coarse)
     if levels:
         log.level(0, grid)

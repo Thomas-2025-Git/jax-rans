@@ -15,7 +15,7 @@
 | `rae2822_swept_sa` | swept section (2.5D), SA RANS, M 0.842, 2 deg, sweep 30 deg, Re 6.5e6 | C-grid generated from the measured ordinates |
 | `onera_m6_sa` | 3D wing, transonic SA RANS, M 0.84, 3.06 deg, Re 14.6e6 | NASA TMR one-block 3D grid, in the example directory |
 
-Run one with `jaxrans examples/naca0012_euler`. The grid files of
+Run one with `jaxrans run examples/naca0012_euler`. The grid files of
 `naca0012_sa`, `rae2822_transonic_sa`, `flatplate_sa` and `30p30n_sa` are
 downloaded separately (`data/grids/README.md`); `onera_m6_sa` carries its own.
 

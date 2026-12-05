@@ -21,7 +21,8 @@ _jax.config.update("jax_enable_x64", True)
 
 from .case import Case, CaseError, load_case  # noqa: E402
 from .simulation import Result, run  # noqa: E402
+from .io.monitor import RunLog  # noqa: E402
 from .derivatives import Sensitivity, sensitivity  # noqa: E402
 
-__all__ = ["Case", "CaseError", "Result", "Sensitivity", "load_case", "run", "sensitivity"]
+__all__ = ["Case", "CaseError", "Result", "RunLog", "Sensitivity", "load_case", "run", "sensitivity"]
 __version__ = "0.2.0"

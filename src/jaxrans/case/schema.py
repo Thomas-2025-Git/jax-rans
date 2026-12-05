@@ -175,8 +175,9 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
             "limiter `none`"),
     ),
     "time_integration": (
-        Key("solver", "string", _N.solver, "`explicit` (multistage Runge-Kutta, local time step) or "
-            "`implicit` (Newton-Krylov; use it for viscous cases)", choices=("explicit", "implicit")),
+        Key("solver", "string", None, "`implicit` (Newton-Krylov) or `explicit` (multistage Runge-Kutta, "
+            "local time step)", choices=("explicit", "implicit"),
+            default_text="`implicit` for a viscous case, `explicit` for an inviscid one"),
         Key("rk_scheme", "string", "rk5_jameson", "explicit path", choices=_sorted(RK_SCHEMES)),
         Key("cfl", "number", _N.cfl, "explicit path"),
     ),

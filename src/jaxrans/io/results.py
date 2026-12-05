@@ -133,5 +133,33 @@ def read_volume(path: str | Path) -> list[dict[str, np.ndarray]]:
     return out
 
 
+def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
+    """The conservative state of a written result on ``grid``'s canvas, to
+    restart from (``simulation.run(initial=...)``): the result must be on the
+    same grid (same blocks, shapes and nodes)."""
+    import jax.numpy as jnp
+
+    zones = read_volume(Path(directory) / VOLUME)
+    if len(zones) != len(grid.mesh):
+        raise ValueError(f"{directory}: {len(zones)} block(s), the case's grid has {len(grid.mesh)}")
+    blocks = []
+    for zone, block in zip(zones, grid.mesh):
+        nodes = np.asarray(block.nodes)
+        if zone["nodes"].shape != nodes.shape:
+            raise ValueError(f"{directory}: block {zone['name']} has nodes {zone['nodes'].shape[1:]}, the case's "
+                             f"grid {nodes.shape[1:]}: not the same grid")
+        if np.abs(zone["nodes"] - nodes).max() > 1e-9 * max(1.0, np.abs(nodes).max()):
+            raise ValueError(f"{directory}: block {zone['name']} has other node positions: not the same grid")
+        rho = zone["Density"]
+        velocity = [zone[f"Velocity{c}"] for c in "XYZ" if f"Velocity{c}" in zone]
+        p = zone["Pressure"]
+        energy = p / (gamma - 1.0) + 0.5 * rho * sum(v * v for v in velocity)
+        rows = [rho, *(rho * v for v in velocity), energy]
+        if "NuTildeRatio" in zone:
+            rows.append(rho * zone["NuTildeRatio"])
+        blocks.append(jnp.asarray(np.stack(rows)))
+    return grid.pack(blocks, 1.0)
+
+
 def config_record(case) -> dict[str, Any]:
     return {"flow": asdict(case.flow), "numerics": asdict(case.numerics), "implicit": asdict(case.implicit)}

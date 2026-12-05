@@ -71,3 +71,14 @@ def test_a_settled_stop_does_not_hide_a_failure() -> None:
                                block_iters=10, on_block=lambda b, state, residuals: True)
     assert history.case_reasons == (ExitReason.SETTLED, ExitReason.NON_FINITE)
     assert history.reason == ExitReason.NON_FINITE
+
+
+def test_ctrl_c_stops_with_the_last_completed_block() -> None:
+    def on_block(b, state, out):
+        if b == 2:
+            raise KeyboardInterrupt
+
+    state, history = run_to_steady(decay(0.999), jnp.asarray(1.0), max_iters=1000, tol=1e-6, block_iters=10,
+                                   on_block=on_block)
+    assert history.reason == ExitReason.INTERRUPTED
+    assert history.n_iters == 30 and abs(float(state) - 0.999 ** 30) < 1e-14

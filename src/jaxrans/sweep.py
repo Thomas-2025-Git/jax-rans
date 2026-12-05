@@ -177,7 +177,7 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     """``case`` at every point of ``chains``, each chain continued point to
     point (``continuation=False``: every point from the freestream), on at
     most ``slots`` batched slots (default: one per chain) split over
-    ``devices`` (default all). ``console``: a line per block and running
+    ``devices`` (default all, at most one per slot). ``console``: a line per block and running
     point, as a single run prints them (``io/monitor.py``), the point first."""
     chains = tuple(tuple(chain) for chain in chains if len(chain))
     if not chains:
@@ -186,8 +186,8 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     numerics, flow = case.numerics, case.flow
     viscous = not flow.inviscid
     components = swept_atlas(grid, flow).components
-    use = jax.devices()[: devices or len(jax.devices())]
     n_slots = min(slots or len(chains), len(chains))
+    use = jax.devices()[: min(devices or len(jax.devices()), n_slots)]    # no device without a chain
     n_slots += -n_slots % len(use)                      # padding slots run copies, never recorded
     widest = n_slots
     block_iters = case.block_iters

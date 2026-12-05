@@ -1,13 +1,18 @@
 """The command line.
 
     jaxrans mesh  CASE [--set FILE.SECTION.KEY=VALUE ...] [--out DIR]
-    jaxrans run   CASE [--set ...] [--out DIR] [--devices N] [--quiet]
+    jaxrans run   CASE [--set ...] [--out DIR] [--restart RESULT_DIR] [--devices N] [--quiet]
     jaxrans sweep CASE --alpha START STOP STEP [--mach M ...] [--split N] [--cold]
                        [--set ...] [--out DIR] [--devices N] [--quiet]
 
 ``CASE`` is a directory holding ``case.json`` and ``numerical.json``
 (docs/case_reference.md). ``--set`` changes one key for this run; the files
 as run are saved in ``summary.json``. ``jaxrans CASE`` is ``jaxrans run CASE``.
+
+``run --restart RESULT_DIR`` starts from a written result on the same grid
+(more iterations after ``max_iters``, or nearby conditions) instead of the
+freestream. Ctrl-C stops a run and still writes its result (exit
+``interrupted``).
 
 ``mesh`` builds the grid, reports its patches, bodies and quality, and
 writes ``grid.cgns`` with per-cell quality fields (``Volume``, ``MinAngle``,
@@ -16,7 +21,7 @@ and writes a result directory (io/results.py). ``sweep`` solves many
 operating points, each continued from the previous one (sweep.py).
 
 Exit status: 0 when every run converged or settled, 1 otherwise, 2 for an
-input error.
+input error, 130 when interrupted.
 """
 
 from __future__ import annotations
@@ -63,8 +68,11 @@ def _parser() -> argparse.ArgumentParser:
     common(commands.add_parser("mesh", help="build the grid, report it, write grid.cgns"))
     run = common(commands.add_parser("run", help="solve one case"))
     run.add_argument("--devices", type=int, default=1,
-                     help="split the case over this many GPUs (slabs of its first grid axis)")
-    run.add_argument("--quiet", action="store_true", help="no lines while iterating")
+                     help="split this one case over N GPUs, in slabs along its first grid index (default 1)")
+    run.add_argument("--restart", type=Path, metavar="RESULT_DIR",
+                     help="start from this result (same grid) instead of the freestream")
+    run.add_argument("--quiet", action="store_true",
+                     help="no line per block while iterating (log.txt and history.csv are still written)")
     sweep = common(commands.add_parser("sweep", help="solve many angles and Mach numbers, continued"))
     sweep.add_argument("--alpha", type=float, nargs=3, metavar=("START", "STOP", "STEP"),
                        help="angles START..STOP (included) by STEP, degrees (negative STEP: down); "
@@ -72,8 +80,10 @@ def _parser() -> argparse.ArgumentParser:
     sweep.add_argument("--mach", type=float, nargs="+", help="Mach numbers, in order; default: the case's")
     sweep.add_argument("--split", type=int, default=1,
                        help="cut every chain into this many: more of the GPU busy, fewer continued points")
-    sweep.add_argument("--cold", action="store_true", help="start every point from the freestream")
-    sweep.add_argument("--devices", type=int, help="devices to spread the points over (default: all)")
+    sweep.add_argument("--cold", action="store_true",
+                       help="start every point from the freestream; the points then run side by side")
+    sweep.add_argument("--devices", type=int,
+                       help="GPUs to spread the chains over (default: all visible, at most one per chain)")
     sweep.add_argument("--quiet", action="store_true", help="no lines while iterating")
     return parser
 
@@ -171,7 +181,18 @@ def _run(args, case, grid, out: Path, console) -> int:
     if devices is not None and len(devices) < args.devices:
         print(f"error: --devices {args.devices}, but only {len(devices)} device(s) visible", file=sys.stderr)
         return 2
-    result = run(case, grid, RunLog(out, console=None if args.quiet else console), devices=devices)
+    initial = None
+    if args.restart is not None:
+        from .io.results import read_state
+
+        try:
+            initial = read_state(args.restart, grid, case.flow.gamma)
+        except (FileNotFoundError, KeyError, ValueError) as error:
+            print(f"error: --restart: {error}", file=sys.stderr)
+            return 2
+        print(f"restart  from {args.restart}", file=console)
+    result = run(case, grid, RunLog(out, console=None if args.quiet else console), devices=devices,
+                 initial=initial)
     result.write(out)
     for k, level in enumerate(result.levels):
         print(f"level {len(result.levels) - k}: {level['cells']} cells, {level['exit_reason']} after "
@@ -185,6 +206,8 @@ def _run(args, case, grid, out: Path, console) -> int:
     if not physical:
         at = ", ".join(f"{float(c):.4f}" for c in grid.grid.centres[(slice(None),) + cell])
         print(f"non-physical state, first at cell centre ({at})", file=sys.stderr)
+    if result.history.reason == "interrupted":
+        return 130
     return 0 if physical and result.history.reason in ("converged", "settled") else 1
 
 
@@ -206,6 +229,8 @@ def _sweep(args, case, grid, out: Path, console) -> int:
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    if args.cold:                                  # nothing to continue from: every point side by side
+        chains = [[point] for chain in chains for point in chain]
     print(f"sweep    {sum(map(len, chains))} points in {len(chains)} chain(s), "
           f"{'cold' if args.cold else 'continued'}, on {[str(d) for d in jax.devices()]}", file=console)
     sweep = run_sweep(case, chains, grid, continuation=not args.cold, devices=args.devices,

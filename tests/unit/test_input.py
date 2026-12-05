@@ -218,3 +218,18 @@ def test_mesh_reports_the_grid_and_writes_it(tmp_path, capsys) -> None:
     assert {"Volume", "MinAngle", "AspectRatio", "Growth"} <= set(zone) and zone["Volume"].min() > 0
     patches = {d.name for d in read_cgns(tmp_path / "grid.cgns")[0].declared}
     assert patches == {"wall", "farfield"}
+
+
+def test_every_command_line_option_is_in_the_guide() -> None:
+    """docs/guide.md lists every option of every command: the guide cannot fall behind the code."""
+    import argparse
+
+    from jaxrans.cli import _parser
+
+    guide = (ROOT / "docs" / "guide.md").read_text()
+    (commands,) = [a for a in _parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    for name, parser in commands.choices.items():
+        assert f"jaxrans {name}" in guide, name
+        for action in parser._actions:
+            for option in action.option_strings:
+                assert f"`{option}`" in guide, f"{name} {option}"

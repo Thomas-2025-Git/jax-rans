@@ -91,3 +91,21 @@ def test_the_history_has_a_row_per_iteration_across_grids(tmp_path) -> None:
     np.testing.assert_array_equal(saved["Level"], [1] * 10 + [0] * 10)
     np.testing.assert_allclose(saved["Res_Max_X"], 2.0)                 # flat cell 4 of a 3 x 2 canvas
     np.testing.assert_allclose(saved["CL"], 0.3)
+
+
+def test_a_written_result_restarts_on_its_own_grid_only(tmp_path) -> None:
+    """``read_state`` gives back the state a result was written from; another grid is refused."""
+    from jaxrans import run
+    from jaxrans.io.results import read_state
+
+    small = ("case.domain.cells_airfoil=32", "case.domain.cells_normal=16", "numerical.convergence.max_iters=20")
+    case = load_case(EXAMPLES / "naca0012_euler", small)
+    grid = case.grid()
+    result = run(case, grid)
+    result.write(tmp_path / "r")
+    U = read_state(tmp_path / "r", grid, case.flow.gamma)
+    inside = np.asarray(grid.interior)
+    np.testing.assert_allclose(np.asarray(U)[:, inside], np.asarray(result.U)[:, inside], rtol=1e-12, atol=1e-14)
+    other = load_case(EXAMPLES / "naca0012_euler", small[:1] + ("case.domain.cells_normal=24",)).grid()
+    with pytest.raises(ValueError, match="not the same grid"):
+        read_state(tmp_path / "r", other, case.flow.gamma)
