@@ -119,7 +119,12 @@ class RunLog:
         self.offset += self.done
         self.done = 0
         self.printed_head = False
-        self.centres = np.asarray(atlas.centres).reshape(np.shape(atlas.centres)[0], -1)
+        # The canvas's own centres (atlas.grid), not the atlas's padded ones:
+        # Monitors.max_cell is a flat index into the canvas.
+        centres = np.asarray(atlas.grid.centres)
+        if centres.shape[1:] != np.shape(atlas.interior):
+            raise ValueError(f"cell centres {centres.shape[1:]} do not match the canvas {np.shape(atlas.interior)}")
+        self.centres = centres.reshape(centres.shape[0], -1)
         columns = history_columns(equation_names(nvar, components), self.centres.shape[0])
         if self.columns is None and self.directory is not None:
             write_history_csv(self.directory / "history.csv", columns, np.zeros((0, len(columns))))

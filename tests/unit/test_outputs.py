@@ -70,8 +70,8 @@ def test_tecplot_zones_round_trip(tmp_path) -> None:
 def test_the_history_has_a_row_per_iteration_across_grids(tmp_path) -> None:
     from types import SimpleNamespace
 
-    atlas = SimpleNamespace(centres=np.stack(np.meshgrid(np.arange(3.0), np.arange(2.0), indexing="ij")),
-                            cells=6)
+    centres = np.stack(np.meshgrid(np.arange(3.0), np.arange(2.0), indexing="ij"))
+    atlas = SimpleNamespace(grid=SimpleNamespace(centres=centres), interior=np.ones((3, 2), bool), cells=6)
     log = RunLog(tmp_path, console=None)
 
     def block(n, start):
@@ -109,3 +109,20 @@ def test_a_written_result_restarts_on_its_own_grid_only(tmp_path) -> None:
     other = load_case(EXAMPLES / "naca0012_euler", small[:1] + ("case.domain.cells_normal=24",)).grid()
     with pytest.raises(ValueError, match="not the same grid"):
         read_state(tmp_path / "r", other, case.flow.gamma)
+
+
+@pytest.mark.parametrize("example", ["naca0012_euler", pytest.param("main_flap_sa", marks=pytest.mark.slow)])
+def test_the_largest_residual_is_placed_at_a_cell_of_the_grid(example) -> None:
+    """``Res_Max_X/Y`` is the centre of a real cell: single- and multi-block canvases."""
+    from jaxrans import RunLog, run
+
+    small = (("case.domain.cells_airfoil=32", "case.domain.cells_normal=16") if example == "naca0012_euler"
+             else ())
+    case = load_case(EXAMPLES / example, small + ("numerical.convergence.max_iters=20",))
+    grid = case.grid()
+    columns, rows = run(case, grid, RunLog(console=None)).table
+    where = rows[:, [columns.index("Res_Max_X"), columns.index("Res_Max_Y")]]
+    centres = np.asarray(grid.grid.centres).reshape(2, -1)[:, np.asarray(grid.interior).ravel()].T
+    distance = np.min(np.hypot(where[:, None, 0] - centres[None, :, 0], where[:, None, 1] - centres[None, :, 1]),
+                      axis=1)
+    assert distance.max() < 1e-12
