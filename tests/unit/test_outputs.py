@@ -69,7 +69,7 @@ def test_a_2d_grid_is_written_as_a_slab_and_read_back_2d(mesh, tmp_path) -> None
         bcs = f["Base/Block1/ZoneBC"]
         ranges = {k: bcs[f"{k}/PointRange/ data"][()] for k in bcs}
         plane = [r for k, r in ranges.items() if k.startswith(PLANE_PATCH)]
-        assert len(plane) == 1 and plane[0].tolist() == [[1, 1, 1], [block.ni + 1, block.nj + 1, 1]]
+        assert sorted(r.tolist() for r in plane) == [[[1, 1, k], [block.ni + 1, block.nj + 1, k]] for k in (1, 2)]
         assert all(r[0, 2] == 1 and r[1, 2] == 2 for k, r in ranges.items() if not k.startswith(PLANE_PATCH))
         assert PLANE_PATCH in f["Base"]
     zones = read_volume(path)

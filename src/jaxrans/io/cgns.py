@@ -41,10 +41,11 @@ PLANAR = "PlanarSlab"
 SLAB_THICKNESS = 1.0
 """Thickness along ``z`` of the slab a 2D grid is written as (a unit span)."""
 
-PLANE_PATCH = "plane_z0"
-"""The slab's ``z = 0`` face, written as a symmetry patch: Tecplot shows the
-boundary zones of a 3D file and hides the volume, so the 2D grid and its
-fields appear on this one."""
+PLANE_PATCH = "symmetry_plane"
+"""The slab's two faces, ``z = 0`` and ``z = SLAB_THICKNESS``, written as one
+symmetry family, as CFL3D and FUN3D describe a 2D grid. Tecplot shows the
+boundary zones of a 3D file and hides the volume: the 2D grid and its fields
+appear on these."""
 
 
 @dataclass
@@ -159,13 +160,13 @@ def _write_zone(base, zone: Zone) -> None:
 def slab(zone: Zone, thickness: float = SLAB_THICKNESS) -> Zone:
     """A 2D zone as a 3D one, one cell thick along ``z``: the nodes on
     ``z`` = 0 and ``thickness``, each field over its single cell layer, each
-    patch a face through the slab, and the ``z = 0`` face the patch
-    ``PLANE_PATCH``."""
+    patch a face through the slab, and its two faces ``z`` = 0 and
+    ``thickness`` the patch ``PLANE_PATCH``."""
     nodes = np.asarray(zone.nodes)
     planes = np.stack([nodes, nodes], axis=-1)
     z = np.broadcast_to(np.array([0.0, thickness]), planes.shape[1:])
     patches = [(patch, condition, [*begin, 1], [*end, 2]) for patch, condition, begin, end in zone.patches]
-    patches.append((PLANE_PATCH, "symmetry", [1] * nodes.ndim, [*nodes.shape[1:], 1]))
+    patches += [(PLANE_PATCH, "symmetry", [1, 1, k], [*nodes.shape[1:], k]) for k in (1, 2)]
     return Zone(zone.name, np.concatenate([planes, z[None]]),
                 {name: np.asarray(values)[..., None] for name, values in zone.fields.items()}, patches)
 
