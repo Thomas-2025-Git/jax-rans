@@ -17,10 +17,10 @@ reads a result's `volume.cgns` to start from it.
 
 **2D cases are written one cell thick.** A 2D grid goes into the CGNS files
 as a slab along `z`, from `z = 0` to `z = 1`: one layer of cells holding the
-cell values, each boundary patch a face through it. Look at it from `+z` (or
-take the `z = 0` face) to see the 2D grid. Tecplot cannot load the boundaries
-of a flat 2D zone carrying cell values (it aborts with *Invalid PointIndex
-argument*); it loads the slab's. `read_volume` and `--restart` read the
+cell values, each boundary patch a face through it, and the `z = 0` face an
+extra patch, `plane_z0` (a symmetry plane), which carries the 2D grid and
+fields. Tecplot cannot load the boundaries of a flat 2D zone carrying cell
+values (it aborts with *Invalid PointIndex argument*); it loads the slab's. `read_volume` and `--restart` read the
 slab back as the 2D grid, and a `grid.cgns` can be given back as a case's
 `domain.file`.
 
@@ -31,10 +31,12 @@ Boundary Patches* to get each patch (wall, far field, ...) as its own block.
 Velocity components appear as one vector. Open `surface.dat` with the Tecplot
 reader.
 
-**Tecplot 360.** Load `volume.cgns` with the CGNS loader (*Load BCs* gives
-each patch as its own zone) and `surface.dat` directly. In 2D, set the view to
-look along `z` (*View > Fit*, then the XY orientation). `history.csv` loads
-with the *General Text* loader, or plot it in any spreadsheet.
+**Tecplot 360.** Load `volume.cgns` with the CGNS loader, *Load BCs* ticked:
+each patch becomes its own zone (Tecplot then hides the volume zone and
+shows the patches). In 2D, switch the plot type to *2D Cartesian* and keep
+only the `plane_z0` zones active (*Zone Style*, or *Plot > Assign Zones*):
+the grid and fields as a plain 2D plot. Load `surface.dat` directly;
+`history.csv` with the *General Text* loader, or plot it in any spreadsheet.
 
 **Python.**
 

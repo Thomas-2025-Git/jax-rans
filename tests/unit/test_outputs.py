@@ -53,7 +53,7 @@ def test_a_2d_grid_is_written_as_a_slab_and_read_back_2d(mesh, tmp_path) -> None
     out one cell thick along z, patches as faces through it."""
     import h5py
 
-    from jaxrans.io.cgns import PLANAR, SLAB_THICKNESS
+    from jaxrans.io.cgns import PLANAR, PLANE_PATCH, SLAB_THICKNESS
 
     fields = cell_quality(mesh)
     path = write_cgns(tmp_path / "s.cgns", mesh_zones(mesh, fields), cell_dim=2, physical_dim=2,
@@ -66,8 +66,12 @@ def test_a_2d_grid_is_written_as_a_slab_and_read_back_2d(mesh, tmp_path) -> None
         z = f["Base/Block1/GridCoordinates/CoordinateZ/ data"][()]
         assert z.shape == (2, block.nj + 1, block.ni + 1)
         assert np.all(z[0] == 0.0) and np.all(z[1] == SLAB_THICKNESS)
-        ranges = [f[f"Base/Block1/ZoneBC/{k}/PointRange/ data"][()] for k in f["Base/Block1/ZoneBC"]]
-        assert ranges and all(r[0, 2] == 1 and r[1, 2] == 2 for r in ranges)
+        bcs = f["Base/Block1/ZoneBC"]
+        ranges = {k: bcs[f"{k}/PointRange/ data"][()] for k in bcs}
+        plane = [r for k, r in ranges.items() if k.startswith(PLANE_PATCH)]
+        assert len(plane) == 1 and plane[0].tolist() == [[1, 1, 1], [block.ni + 1, block.nj + 1, 1]]
+        assert all(r[0, 2] == 1 and r[1, 2] == 2 for k, r in ranges.items() if not k.startswith(PLANE_PATCH))
+        assert PLANE_PATCH in f["Base"]
     zones = read_volume(path)
     for zone, b, q in zip(zones, mesh, fields):
         np.testing.assert_array_equal(zone["nodes"], np.asarray(b.nodes))

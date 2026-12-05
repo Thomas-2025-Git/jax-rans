@@ -17,8 +17,10 @@ Breaking: the output files, the command line and the temperature keys changed.
   back. h5py is now a dependency.
 - **2D CGNS files are one cell thick along `z`**, so Tecplot loads their
   boundary patches: it aborted (*Invalid PointIndex argument*) on the patches
-  of flat 2D zones carrying cell values. `read_volume`, `--restart` and grid
-  input read the slab back as 2D. The files declare CGNS 3.4.
+  of flat 2D zones carrying cell values. The `z = 0` face is a patch,
+  `plane_z0`, on which Tecplot shows the 2D grid and fields. `read_volume`,
+  `--restart` and grid input read the slab back as 2D. The files declare
+  CGNS 3.4.
 - **One command line**: `jaxrans mesh | run | sweep CASE`. `mesh` replaces
   `--check` and writes `grid.cgns` with per-cell quality fields (volume, cell
   angle, aspect ratio, growth) instead of `grid.png`. The console prints the
