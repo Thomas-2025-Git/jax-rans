@@ -1,5 +1,12 @@
 """Writing CGNS files (HDF5 storage, structured zones) with h5py.
 
+A 2D grid is written as a slab one cell thick along ``z`` (``z`` = 0 and
+``SLAB_THICKNESS``), its patches as faces through the slab, and a
+``Descriptor_t`` named ``PLANAR`` in the base says so (``io/results.py``
+reads it back in 2D; ``mesh/cgns.py`` reads any thin zone as its plane).
+Tecplot (2020 R2 at least) aborts loading the boundaries of a planar zone
+that carries cell-centred fields; it reads the slab's.
+
 One base, one zone per block: the node coordinates, cell-centred fields in a
 ``FlowSolution_t``, and every boundary patch as a ``BC_t`` (a ``PointRange``
 of nodes, ``FamilySpecified``) whose ``Family_t``, named after the patch,
@@ -24,7 +31,15 @@ BC_TYPES = {"no_slip_wall": "BCWallViscous", "slip_wall": "BCWallInviscid", "sym
             "far_field": "BCFarfield", "inflow_total": "BCInflowSubsonic", "outflow_static": "BCOutflowSubsonic"}
 """CGNS boundary types of the solver's boundary conditions (``mesh/block.py``)."""
 
-LIBRARY_VERSION = 4.2
+LIBRARY_VERSION = 3.4
+"""The version the file declares: it uses nothing newer, and readers built on
+older libraries warn about files labelled newer than they are."""
+
+PLANAR = "PlanarSlab"
+"""Name of the base's ``Descriptor_t`` marking a 2D grid written as a slab."""
+
+SLAB_THICKNESS = 1.0
+"""Thickness along ``z`` of the slab a 2D grid is written as (a unit span)."""
 
 
 @dataclass
@@ -73,8 +88,13 @@ def write_cgns(path: str | Path, zones: list[Zone], *, cell_dim: int, physical_d
                description: str = "") -> Path:
     """Write ``zones`` as one CGNS base; ``families`` the boundary condition
     of every patch name (a ``Family_t`` each), ``reference`` freestream
-    values (``ReferenceState_t``), ``description`` a ``Descriptor_t``."""
+    values (``ReferenceState_t``), ``description`` a ``Descriptor_t``.
+    2D zones (``cell_dim`` 2) are written as slabs (``slab``)."""
     import h5py
+
+    planar = cell_dim == 2
+    if planar:
+        zones, cell_dim, physical_dim = [slab(zone) for zone in zones], 3, 3
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,8 +109,11 @@ def write_cgns(path: str | Path, zones: list[Zone], *, cell_dim: int, physical_d
         base = _node(f, "Base", "CGNSBase_t", np.array([cell_dim, physical_dim], np.int32))
         if description:
             _text_node(base, "Description", "Descriptor_t", description)
+        if planar:
+            _text_node(base, PLANAR, "Descriptor_t",
+                       f"a 2D grid, extruded one cell along z (z = 0 and {SLAB_THICKNESS:g}); fields per cell")
         _text_node(base, "SimulationType", "SimulationType_t", "NonTimeAccurate")
-        _text_node(base, "DataClass", "DataClass_t", "NondimensionalParameter")
+        _text_node(base, "DataClass", "DataClass_t", "NormalizedByUnknownDimensional")
         if reference:
             state = _node(base, "ReferenceState", "ReferenceState_t")
             for name, value in reference.items():
@@ -125,6 +148,18 @@ def _write_zone(base, zone: Zone) -> None:
             bc = _text_node(zbc, f"{patch}_{k + 1}", "BC_t", "FamilySpecified")
             _node(bc, "PointRange", "IndexRange_t", np.array([begin, end], np.int32), kind="I4")
             _text_node(bc, "FamilyName", "FamilyName_t", patch)
+
+
+def slab(zone: Zone, thickness: float = SLAB_THICKNESS) -> Zone:
+    """A 2D zone as a 3D one, one cell thick along ``z``: the nodes on
+    ``z`` = 0 and ``thickness``, each field over its single cell layer, each
+    patch a face through the slab."""
+    nodes = np.asarray(zone.nodes)
+    planes = np.stack([nodes, nodes], axis=-1)
+    z = np.broadcast_to(np.array([0.0, thickness]), planes.shape[1:])
+    patches = [(patch, condition, [*begin, 1], [*end, 2]) for patch, condition, begin, end in zone.patches]
+    return Zone(zone.name, np.concatenate([planes, z[None]]),
+                {name: np.asarray(values)[..., None] for name, values in zone.fields.items()}, patches)
 
 
 def patch_ranges(block) -> list[tuple[str, str | None, list[int], list[int]]]:

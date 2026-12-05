@@ -15,6 +15,10 @@ Breaking: the output files, the command line and the temperature keys changed.
   `*_fields.npz`, `*_surface.dat`, `*_residual.dat`, `*_lift.dat`,
   `*_metadata.json` and the 3D `.vts` files. `jaxrans.io.results` reads them
   back. h5py is now a dependency.
+- **2D CGNS files are one cell thick along `z`**, so Tecplot loads their
+  boundary patches: it aborted (*Invalid PointIndex argument*) on the patches
+  of flat 2D zones carrying cell values. `read_volume`, `--restart` and grid
+  input read the slab back as 2D. The files declare CGNS 3.4.
 - **One command line**: `jaxrans mesh | run | sweep CASE`. `mesh` replaces
   `--check` and writes `grid.cgns` with per-cell quality fields (volume, cell
   angle, aspect ratio, growth) instead of `grid.png`. The console prints the

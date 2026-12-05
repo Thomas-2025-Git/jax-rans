@@ -48,6 +48,32 @@ def test_cell_fields_are_stored_per_cell_in_index_order(tmp_path) -> None:
     np.testing.assert_array_equal(zone["nodes"][0], x)
 
 
+def test_a_2d_grid_is_written_as_a_slab_and_read_back_2d(mesh, tmp_path) -> None:
+    """Tecplot aborts on boundaries of planar zones with cell fields: 2D goes
+    out one cell thick along z, patches as faces through it."""
+    import h5py
+
+    from jaxrans.io.cgns import PLANAR, SLAB_THICKNESS
+
+    fields = cell_quality(mesh)
+    path = write_cgns(tmp_path / "s.cgns", mesh_zones(mesh, fields), cell_dim=2, physical_dim=2,
+                      families=mesh_families(mesh))
+    block = mesh[0]
+    with h5py.File(path, "r") as f:
+        assert f["Base/ data"][()].tolist() == [3, 3] and PLANAR in f["Base"]
+        assert f["Base/Block1/ data"][()].tolist() == [[block.ni + 1, block.nj + 1, 2], [block.ni, block.nj, 1],
+                                                       [0, 0, 0]]
+        z = f["Base/Block1/GridCoordinates/CoordinateZ/ data"][()]
+        assert z.shape == (2, block.nj + 1, block.ni + 1)
+        assert np.all(z[0] == 0.0) and np.all(z[1] == SLAB_THICKNESS)
+        ranges = [f[f"Base/Block1/ZoneBC/{k}/PointRange/ data"][()] for k in f["Base/Block1/ZoneBC"]]
+        assert ranges and all(r[0, 2] == 1 and r[1, 2] == 2 for r in ranges)
+    zones = read_volume(path)
+    for zone, b, q in zip(zones, mesh, fields):
+        np.testing.assert_array_equal(zone["nodes"], np.asarray(b.nodes))
+        np.testing.assert_array_equal(zone["Volume"], q["Volume"])
+
+
 def test_grid_quality_flags_the_blunt_grids_growth(mesh) -> None:
     quality = cell_quality(mesh)
     assert [q["Volume"].shape for q in quality] == [(b.ni, b.nj) for b in mesh]
