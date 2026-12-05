@@ -34,6 +34,21 @@ from ..geometry.airfoil import Airfoil
 RAMP_GROWTH = 1.3
 """Largest cell growth in a blunt C-grid's ramps along the wall line."""
 
+WAKE_GROWTH = 1.2
+"""Growth per wake node of the first cell height off a wake line, from the
+wall spacing at the trailing edge: the wall's resolution is not carried to
+the outflow (aspect ratios of 1e6 to 1e7 there), and a blunt base's wake
+block is graded to meet it."""
+
+OUTER_SMOOTHING = 300.0
+"""Blunt C-grids: smoothing added in proportion to the square of the layer's
+fraction of the way out, so the far layers spread what the wall line
+clusters at the base's corners instead of folding. Set on NACA 0012 (0.25 %
+base), NACA 2412 (1 %) and the VR-15 (0.24 %, 43 points a side) at wall
+spacings 5e-6 and 1e-6: none folded, cells within 60 degrees of orthogonal.
+A sharp C-grid has no corners and takes none (on the RAE 2822 it raised the
+growth from 1.36 to 1.9)."""
+
 CORNER_SMOOTHING = 3000.0
 """Added smoothing at the corners of a blunt C-grid, far from the wall, where the
 tightly spaced lines leaving the surface and the wake converge and fold (set on
@@ -266,7 +281,33 @@ def c_grid(airfoil: Airfoil, cells_airfoil: int, cells_wake: int, cells_normal: 
     line = np.stack([line_x, line_y], axis=1)
     layers = march_to(line, np.stack([x, y], axis=1), cells_normal, wall_spacing * c, far_field * c,
                       periodic=False, outflow=direction, smoothing=smoothing)
+    h = wake_heights(len(wx), wall_spacing * c, spacing.trailing_edge * c)
+    layers = relax_lines(layers, np.concatenate([h[::-1], np.zeros(len(x) - 2), h]))
     return layers[..., 0], layers[..., 1]
+
+
+def relax_lines(layers: np.ndarray, heights: np.ndarray) -> np.ndarray:
+    """``layers`` ``(n, nj + 1, 2)`` with each marched line ``i`` (wall to far
+    field) re-spaced so no step is below ``heights[i]``: steps of
+    ``max(step, heights[i])``, scaled to the line's length, nodes slid along
+    the line itself. Lines that do not cross keep not crossing."""
+    out = layers.copy()
+    for i in np.flatnonzero(heights > 0):
+        line = layers[i]
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))])
+        steps = np.diff(s)
+        if heights[i] <= steps[0] * (1.0 + 1e-9):
+            continue
+        t = np.concatenate([[0.0], np.cumsum(np.maximum(steps, heights[i]))])
+        t *= s[-1] / t[-1]
+        out[i] = np.stack([np.interp(t, s, line[:, 0]), np.interp(t, s, line[:, 1])], axis=1)
+    return out
+
+
+def wake_heights(n: int, first: float, cap: float) -> np.ndarray:
+    """First-layer heights at ``n`` wake nodes from the trailing edge out:
+    ``first`` there, growing by ``WAKE_GROWTH``, at most ``cap``."""
+    return np.minimum(first * WAKE_GROWTH ** np.arange(n), max(cap, first))
 
 
 def _ramp(first: float, last: float) -> np.ndarray:
@@ -308,18 +349,29 @@ def blunt_c_grid(airfoil: Airfoil, cells_airfoil: int, cells_wake: int, cells_no
     lower_wake = lower + along[:, None] * direction
     line = np.concatenate([lower_wake[::-1], contour[1:-1], lower_wake + upper - lower])
 
+    # Across the base and the wake: enough cells for both sides to grade from
+    # the wall spacing at the corners to uniform by WAKE_GROWTH; the first
+    # height off each wake line grows from the corner to that uniform size, and
+    # at every station the cells across meet it (no size jump at the cut).
+    gap = float(np.hypot(*(upper - lower)))
+    half = np.log(0.5 * gap * (WAKE_GROWTH - 1.0) / first + 1.0) / np.log(WAKE_GROWTH)
+    n_across = 4 * max(2, int(np.ceil(2.0 * np.ceil(half) / 4.0)))
+    # Constant over the base block (its steps along the wake are the wall
+    # spacing: a height growing there skews the cells), growing in the wake.
+    h = np.concatenate([np.full(len(ramp), first), wake_heights(len(along) - len(ramp), first, gap / n_across)])
+
     corners = np.array([len(along) - 1, len(line) - len(along)])
     around = np.exp(-(np.abs(np.arange(len(line))[:, None] - corners).min(axis=1) / len(ramp)) ** 2)
     outward = (np.arange(cells_normal) / cells_normal) ** 2
     body = march_to(line, contour, cells_normal, first, far_field * c, periodic=False, outflow=direction,
-                    smoothing=smoothing + CORNER_SMOOTHING * around[:, None] * outward)
+                    smoothing=smoothing + (OUTER_SMOOTHING + CORNER_SMOOTHING * around[:, None]) * outward)
+    body = relax_lines(body, np.concatenate([h[::-1], np.zeros(len(line) - 2 * len(along)), h]))
     if _folded(body):
         raise ValueError(f"the C-grid round the blunt trailing edge of {airfoil.name!r} folds at its corners; "
                          f"try more cells_wake (now {cells_wake}) or cells_normal (now {cells_normal})")
 
-    # Uniform across the wake: clustering it to the body's first cell, to avoid the
-    # jump at the interface, stalled the residual ~3 orders higher for the same forces.
-    across = np.linspace(0.0, 1.0, 4 * max(2, int(np.ceil(cells_airfoil / 128))) + 1)
-    nodes = lower_wake[:, None] + across[None, :, None] * (upper - lower)
+    across = np.stack([vinokur(n_across, min(hi / gap, 1.0 / n_across), min(hi / gap, 1.0 / n_across))
+                       for hi in h])
+    nodes = lower_wake[:, None] + across[:, :, None] * (upper - lower)
     blocks = {"body": body, "base": nodes[:len(ramp) + 1, ::-1].transpose(1, 0, 2), "wake": nodes[len(ramp):]}
     return {name: (b[..., 0], b[..., 1]) for name, b in blocks.items()}

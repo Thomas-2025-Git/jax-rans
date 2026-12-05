@@ -117,3 +117,25 @@ def test_base_blocks_split_each_blunt_layer_on_the_same_wall(tmp_path) -> None:
     for k in range(3):
         assert len(set(faces.block[faces.body == k])) == 2
     coarsen(coarsen(_blunt_wall(split)))
+
+
+@pytest.mark.parametrize("gap", [0.0025, 0.01])
+@pytest.mark.parametrize("wall_spacing", [5e-6, 1e-6])
+def test_a_blunt_c_grid_holds_at_high_reynolds_number_spacings(gap, wall_spacing) -> None:
+    """A base of 0.25 % and 1 % of the chord, first cells for Re 6.5e6 and
+    3e7: no fold, no cell skewed past 60 degrees, and the wake block meets the
+    body block without a size jump (it was 60 to 300 times)."""
+    from jaxrans.geometry.airfoil import from_points
+    from jaxrans.mesh.assemble import assemble
+    from jaxrans.mesh.cgns import RawBlock
+    from jaxrans.mesh.quality import interface_growth
+
+    sharp = naca4("2412")
+    lower = np.arange(sharp.x.size) < np.argmin(sharp.x)
+    foil = from_points(sharp.x, sharp.y + np.where(lower, -0.5, 0.5) * gap * sharp.x, "opened").unit_chord()
+    blocks = blunt_c_grid(foil, 256, 64, 96, wall_spacing)
+    mesh, _ = assemble([RawBlock(x, y, name=name) for name, (x, y) in blocks.items()])
+    mesh = assign_conditions(mesh, {"wall": "no_slip_wall", "farfield": "far_field"})
+    q = quality(mesh)
+    assert not q.folded and q.min_angle_deg > 60.0 and q.max_growth < 1.8
+    assert interface_growth(mesh).max() < 1.4

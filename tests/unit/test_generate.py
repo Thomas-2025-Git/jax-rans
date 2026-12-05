@@ -140,3 +140,15 @@ def test_a_c_grid_case_closes_an_open_trailing_edge_on_request(tmp_path) -> None
     closing = GridSpec(**spec, trailing_edge="close")
     closing.build(tmp_path)
     assert "gap 0.00252 closed" in closing.describe(tmp_path)
+
+
+def test_the_wall_spacing_is_not_carried_down_the_wake() -> None:
+    """Off the wake cut the first cell grows from the wall spacing at the
+    trailing edge to the surface spacing there: no aspect ratio of 1e6 at the
+    outflow, the wall itself untouched."""
+    x, y = c_grid(naca4("0012"), 256, 64, 96, 1e-6)
+    _, _, q = judge(x, y)
+    assert not q.folded and q.max_aspect < 1e5 and q.max_growth < 1.5
+    first = np.hypot(x[:, 1] - x[:, 0], y[:, 1] - y[:, 0])
+    assert first[64:-64].max() == pytest.approx(1e-6, rel=0.1)           # the airfoil
+    assert first[0] == pytest.approx(2e-3, rel=0.1)                       # the outflow end of the cut
