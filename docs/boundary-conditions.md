@@ -54,8 +54,9 @@ patches. The solver connects the cells on both sides.
 - **Plot3D.** The format has no boundary information. Faces shared by two
   blocks are found by matching nodes. Every other face is named by
   `domain.patches`: rules with a bounding box, first match wins. A face no
-  rule matches is `wall` if it lies on a closed loop inside the domain,
-  otherwise `farfield`.
+  rule matches is named by the loop it lies on in 2D (`wall` round a body,
+  `farfield` for the outer boundary); in 3D it is an error, so end the rules
+  with one without bounds ([a 3D wing](wing-3d.md)).
 
 ```json
 "patches": [

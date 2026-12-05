@@ -87,12 +87,14 @@ make the wall a `slip_wall`.
 
 ```json
 {
-    "convective_fluxes": {"riemann_solver": "hllc", "limiter": "van_albada"},
-    "time_integration": {"solver": "implicit"},
+    "convective_fluxes": {"limiter": "van_albada"},
     "implicit": {"max_relative_update": 0.2},
-    "convergence": {"max_iters": 1500, "tol": 1e-12, "block_iters": 20}
+    "convergence": {"max_iters": 1500}
 }
 ```
+
+(The implicit solver is the default for viscous cases. Finer levels need more
+iterations: raise `max_iters` to 3000 or more, section 6.)
 
 `van_albada` is the robust choice with a shock. On coarse grids it costs
 accuracy: on the 135,168-cell level of this wing it gave a drag 21% above
@@ -117,29 +119,46 @@ It prints each patch with its condition and number of faces, the wall's
 extent and the grid quality, and writes `grid.cgns`: open it in ParaView
 with *Load Boundary Patches* to see the wall, symmetry plane and far field.
 
+```
+grid     file om6_strct_16x44x24.ufmt: 1 block(s), 16896 cells, 1 body(ies)
+         grid quality: 16896 cells, min area 1.84e-11, min angle 4.3 deg, max growth 5.42, ...
+           warning: cells as skewed as 4.3 deg (under 20)
+           warning: neighbouring cells growing by up to 5.42x (over 1.5)
+warning  first cell up to 4.61e-05 high: y+ about 23.6 at Re 1.46e+07; for y+ about 1 use 2.0e-06
+patch    'wall': no_slip_wall, 384 faces
+patch    'farfield': far_field, 384 faces
+patch    'symmetry': symmetry, 1056 faces
+body     0: x 0.0000 to 1.4147, y -0.0000 to 1.5012, z -0.0460 to 0.0460, 384 wall faces
+```
+
 Check that every patch you expect is there with a plausible number of faces,
 and that the wall's extent is the wing's, in the units of your Reynolds
 number. A seam or a pole does not appear: only the faces left for the rules
-do. (The skewness and growth warnings here come from this very coarse level
-at the tip.) There is no grid picture in 3D.
+do. The warnings say what this level is: a workflow test, far too coarse at
+the tip and at the wall (`y+` about 24) for the values to mean much.
 
 ## 5. Run
 
 ```bash
-jaxrans examples/onera_m6_sa
+jaxrans run examples/onera_m6_sa
 ```
 
+On one V100 (excerpt):
+
 ```
-     200  res 4.5504e-05 ( 0.47 orders)  CL = +0.241207   CD = +0.040561 (friction +0.006224)   CM = -0.185453   CY = +0.001046
-     300  res 7.5804e-06 ( 1.25 orders)  CL = +0.226177   CD = +0.039292 (friction +0.005443)   CM = -0.169032   CY = +0.000782
-     460  res 2.9867e-08 ( 3.65 orders)  CL = +0.221072   CD = +0.038973 (friction +0.005306)   CM = -0.163561   CY = +0.000664
-settled after 460 iterations, residual peak 1.343636e-04 -> 2.986654e-08 (3.65 orders from peak)
+    iter    res rho orders    res max      at x         y      CFL         CL         CD         CM   time s
+     340  2.667e-06   1.70  1.663e-05   86.3168    4.3141      202  +0.224326  +0.039153  -0.167024     46.1
+     ...
+     480  2.647e-08   3.71  1.546e-07   86.3168    4.3141    1e+03  +0.221071  +0.038973  -0.163561     49.5
+result   settled after 480 iterations, residual peak 1.343636e-04 -> 2.647342e-08 (3.71 orders from peak)
+         CL = +0.221071   CD = +0.038973 (friction +0.005306)   CM = -0.163561   CY = +0.000664
+time     46.5 s, compile ~36.9 s, 20.07 ms/iteration
 ```
 
-Three and a half minutes on a laptop GPU (4 GB), 0.33 s per step; the run
-stops once the forces have settled (section 6). `CY` is the side force. This
-level is far too coarse for the values to mean much (NASA's finest grids give
-CL 0.2693, CD 0.01696): it is there to try the workflow.
+Most of the 47 seconds is compilation; the run stops once the forces have
+settled. `CY` is the side force. This level is far too coarse for the values
+to mean much (NASA's finest grids give CL 0.2693, CD 0.01696): it is there
+to try the workflow.
 
 The result directory holds:
 
@@ -160,31 +179,42 @@ along the span, `k` round the section from the leading edge.)
 
 ## 6. Cost
 
-Measured on this wing (SA, case 2308), from freestream to settled forces:
+Measured on this wing (SA, case 2308), from the freestream:
 
-| cells | device | per step | steps | total |
+| cells | device | per iteration | iterations | total |
 |---|---|---|---|---|
-| 16,896 | laptop GPU, 4 GB | 0.33 s | 460 | 3.5 min |
-| 135,168 | A100 40 GB | 0.13 s | 1,560 | 4.5 min |
-| 1,081,344 | A100 40 GB | 1.32 s | 2,520 | 57 min |
-| 1,081,344 | CPU node, 24 cores | 160 s | | (4.7 days at that rate) |
+| 16,896 | V100 | 20 ms | 480 (settled) | 47 s, 37 s of it compilation |
+| 135,168 | V100 | 290 ms | 1500 (forces flat to 1e-6 from about 1300) | 8 min |
+| 1,081,344 | A100 40 GB | 1.32 s | 2,520 (settled) | 57 min (an earlier version) |
 
 The 8.65-million-cell level of the family does not fit on a 40 GB GPU; split
-over four (`jaxrans ... --devices 4`) it needs about 33 GB on each.
+over four (`jaxrans run CASE --devices 4`) it needs about 33 GB on each.
 
-Forces are steady after roughly 500 to 2500 steps, more on finer grids. The
-run stops there by itself (`settled`: CL, CD and CM each vary by less than
-`convergence.forces_tol`, 1e-4, over the last quarter of the iterations), or
-at `tol` or `max_iters`, whichever comes first; results are written at the
-end.
+Forces are steady after roughly 500 to 2500 iterations, more on finer grids:
+raise `max_iters` accordingly (the example's 1500 is for its coarse level).
+`history.csv` is written while the run goes, so a long run can be followed;
+Ctrl-C stops it and still writes the result, and `--restart` continues it.
 
 On a fine grid, `"convergence": {"grid_sequencing": 1}` (or 2, ...) solves first
 on the grid with every other node, and starts the case's grid from that
-solution: on the 1,081,344-cell level the forces settle within 1e-4 of their
-final values 2.8x sooner in fine-grid steps (620 against 1760). Every cell
-count, and every patch and interface limit, must stay even.
+solution: on the 1,081,344-cell level the forces settled within 1e-4 of their
+final values 2.8 times sooner in fine-grid iterations (620 against 1760).
+Every cell count, and every patch and interface limit, must stay even.
 
-## 7. Finer grids of the example
+## 7. Polars and restarts
+
+Sweeps and restarts work in 3D as in 2D. On the example (one V100):
+
+```bash
+jaxrans sweep examples/onera_m6_sa --alpha 2 4 1
+```
+
+settles the three angles in 65 s: 480 iterations for the first, 260 for each
+of the next two, which start from the previous angle's solution.
+`jaxrans run examples/onera_m6_sa --restart RESULT_DIR --set numerical.convergence.max_iters=...`
+continues a run from its result.
+
+## 8. Finer grids of the example
 
 NASA does not ship the ONERA M6 grids but the program that makes them.
 `data/grids/README.md` gives the recipe (two Fortran files, a few minutes) and
@@ -192,14 +222,14 @@ the names of the levels: 135,168 and 1,081,344 cells are the ones NASA's
 reference results are quoted on. Point `domain.file` at a level, or
 
 ```bash
-jaxrans examples/onera_m6_sa --set case.domain.file=data/grids/onera_m6/om6_strct_32x88x48.ufmt
+jaxrans run examples/onera_m6_sa --set case.domain.file=data/grids/onera_m6/om6_strct_32x88x48.ufmt \
+    --set numerical.convergence.max_iters=3000
 ```
 
-## 8. Limits
+## 9. Limits
 
 - Point-matched blocks only (no overset or patched interfaces); one body; a
   pole must close round a seam of its own block. No 3D grid generation.
 - `scripts/plotting.py` draws 2D results only (`scripts/plot_wing.py` for wings).
-- Sweeps (`jaxrans sweep`) have not been tested in 3D.
 - The far field is plain characteristic (no point-vortex correction in 3D):
   put it far away, as here (100 chords).
