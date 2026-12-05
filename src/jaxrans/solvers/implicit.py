@@ -28,6 +28,7 @@ from ..core.config import ImplicitConfig
 from ..core.state import RHO, Rows, conservative_to_primitive, dot, is_physical
 from ..numerics.residual import ResidualOperator, cell_wave_speed_sum
 from . import explicit
+from .monitors import report
 from .krylov import gmres_right
 from .preconditioners import get_preconditioner
 
@@ -85,10 +86,12 @@ def make_newton_step(
     operator: ResidualOperator,
     config: ImplicitConfig = ImplicitConfig(),
     jacobian_operator: ResidualOperator | None = None,
+    monitors: bool = False,
 ) -> Callable[[ImplicitState], tuple[ImplicitState, Array]]:
     """``step(state) -> (state, |R(U)| before the update)``; ``jacobian_operator``
     (a first-order residual: defect correction) supplies the linear operator,
-    ``None`` linearizes ``operator`` itself."""
+    ``None`` linearizes ``operator`` itself. ``monitors``: report
+    ``driver.Monitors`` instead of the norm alone."""
     gamma = operator.gamma
     prepare_preconditioner = get_preconditioner(config.preconditioner)(
         operator.atlas, gamma, operator.viscosity, operator.model, operator.distance
@@ -156,13 +159,14 @@ def make_newton_step(
             jnp.where(accept, cfl, cfl / config.cfl_cutback),
         )
 
-        return (
-            ImplicitState(
-                U=jnp.where(accept, candidate, U),
-                cfl=jnp.clip(cfl_next, config.cfl_min, config.cfl_max),
-                residual_norm=jnp.where(accept, norm, state.residual_norm),
-            ),
-            norm,
+        new_state = ImplicitState(
+            U=jnp.where(accept, candidate, U),
+            cfl=jnp.clip(cfl_next, config.cfl_min, config.cfl_max),
+            residual_norm=jnp.where(accept, norm, state.residual_norm),
         )
+        if not monitors:
+            return new_state, norm
+        return new_state, report(operator, residual, norm, cfl, linear_reduction, omega)
 
     return step
+

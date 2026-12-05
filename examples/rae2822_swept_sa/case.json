@@ -31,12 +31,12 @@
         "alpha_deg": 2.0,
         "sweep_deg": 30.0,
         "reynolds": 6500000.0,
-        "temperature": 460.0,
+        "temperature_K": 255.55555556,
         "notes": "Mach number and incidence of the whole freestream, in the streamwise plane; the spanwise velocity is M cos(alpha) sin(sweep)."
     },
     "material_properties": {
         "dynamic_viscosity": "sutherland",
-        "sutherland_temperature": 198.6
+        "sutherland_temperature_K": 110.33333333
     },
     "turbulence": {
         "model": "sa_noft2"

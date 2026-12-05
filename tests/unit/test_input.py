@@ -90,12 +90,13 @@ def test_viscous_material_properties_are_checked() -> None:
 
 def test_sutherland_takes_the_ratio_of_two_temperatures() -> None:
     case, numerical = minimal()
-    case["freestream"].update(reynolds=6e6, temperature=540.0)
-    case["material_properties"] = {"dynamic_viscosity": "sutherland", "sutherland_temperature": 198.6}
-    assert parse_case(case, numerical).flow.sutherland_ratio == pytest.approx(198.6 / 540.0)
-    del case["freestream"]["temperature"]
-    with pytest.raises(CaseError, match="freestream.temperature"):
-        parse_case(case, numerical)
+    case["freestream"].update(reynolds=6e6, temperature_K=300.0)
+    case["material_properties"] = {"sutherland_temperature_K": 110.4}
+    assert parse_case(case, numerical).flow.sutherland_ratio == pytest.approx(110.4 / 300.0)
+    del case["freestream"]["temperature_K"]                    # sea level by default
+    assert parse_case(case, numerical).flow.sutherland_ratio == pytest.approx(110.4 / 288.15)
+    case["material_properties"] = {"dynamic_viscosity": "constant"}
+    assert parse_case(case, numerical).flow.sutherland_ratio is None
 
 
 def test_turbulence_needs_a_viscous_case() -> None:
@@ -201,12 +202,19 @@ def test_patches_the_case_does_not_name_take_the_defaults() -> None:
     assert kinds == {"slip_wall", "far_field"}
 
 
-def test_check_reports_the_grid_and_stops(tmp_path, capsys) -> None:
-    from jaxrans.__main__ import main
-    assert main([str(EXAMPLES / "clarky_sa"), "--check", "--out", str(tmp_path),
+def test_mesh_reports_the_grid_and_writes_it(tmp_path, capsys) -> None:
+    from jaxrans.cli import main
+    from jaxrans.io.results import read_volume
+    from jaxrans.mesh.cgns import read_cgns
+
+    assert main(["mesh", str(EXAMPLES / "clarky_sa"), "--out", str(tmp_path),
                  "--set", "case.domain.cells_airfoil=64", "--set", "case.domain.cells_wake=16",
                  "--set", "case.domain.cells_normal=24", "--set", "case.domain.wall_spacing=1e-4"]) == 0
     out = capsys.readouterr().out
     assert "trailing-edge gap 0.0012 closed" in out
-    assert "patch 'wall': no_slip_wall, 64 faces" in out and "body 0:" in out
-    assert not list(tmp_path.glob("*_fields.npz"))
+    assert "patch    'wall': no_slip_wall, 64 faces" in out and "body     0:" in out
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["grid.cgns", "log.txt"]
+    (zone,) = read_volume(tmp_path / "grid.cgns")
+    assert {"Volume", "MinAngle", "AspectRatio", "Growth"} <= set(zone) and zone["Volume"].min() > 0
+    patches = {d.name for d in read_cgns(tmp_path / "grid.cgns")[0].declared}
+    assert patches == {"wall", "farfield"}

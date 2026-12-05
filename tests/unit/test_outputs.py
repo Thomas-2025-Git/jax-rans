@@ -1,0 +1,93 @@
+"""The files a run writes: CGNS volume and grid, Tecplot surface, CSV history."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from jaxrans import load_case
+from jaxrans.io.cgns import Zone, mesh_families, mesh_zones, write_cgns
+from jaxrans.io.monitor import RunLog, equation_names, history_columns
+from jaxrans.io.results import read_history, read_volume
+from jaxrans.io.tecplot import TecplotZone, read_tecplot, write_tecplot
+from jaxrans.mesh.cgns import read_cgns
+from jaxrans.mesh.quality import cell_quality
+from jaxrans.solvers.monitors import Monitors
+
+pytest.importorskip("h5py")
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+
+
+@pytest.fixture(scope="module")
+def mesh():
+    return load_case(EXAMPLES / "naca0012_blunt_sa").grid().mesh
+
+
+def test_a_written_grid_reads_back_with_its_nodes_and_patches(mesh, tmp_path) -> None:
+    path = write_cgns(tmp_path / "g.cgns", mesh_zones(mesh), cell_dim=2, physical_dim=2,
+                      families=mesh_families(mesh))
+    blocks = read_cgns(path)
+    assert len(blocks) == len(mesh) == 3
+    for block, raw in zip(mesh, blocks):
+        np.testing.assert_array_equal(raw.x, np.asarray(block.x_node))
+        np.testing.assert_array_equal(raw.y, np.asarray(block.y_node))
+        written = sorted((d.side, d.start, d.stop, d.name) for d in raw.declared)
+        expected = sorted((side, s.start, s.stop, s.patch) for side, s in block.sides.boundaries())
+        assert written == expected
+
+
+def test_cell_fields_are_stored_per_cell_in_index_order(tmp_path) -> None:
+    x, y = np.meshgrid(np.arange(4.0), np.arange(3.0), indexing="ij")
+    field = np.arange(6.0).reshape(3, 2)                      # (ni, nj) cells
+    write_cgns(tmp_path / "f.cgns", [Zone("Block1", np.stack([x, y]), {"F": field})], cell_dim=2,
+               physical_dim=2)
+    (zone,) = read_volume(tmp_path / "f.cgns")
+    np.testing.assert_array_equal(zone["F"], field)
+    np.testing.assert_array_equal(zone["nodes"][0], x)
+
+
+def test_grid_quality_flags_the_blunt_grids_growth(mesh) -> None:
+    quality = cell_quality(mesh)
+    assert [q["Volume"].shape for q in quality] == [(b.ni, b.nj) for b in mesh]
+    assert all(q["Volume"].min() > 0 and q["MinAngle"].max() <= 90.0 + 1e-9 for q in quality)
+    assert all(q["AspectRatio"].min() >= 1.0 and q["Growth"].min() >= 1.0 for q in quality)
+
+
+def test_tecplot_zones_round_trip(tmp_path) -> None:
+    line = TecplotZone("body 0", {"X": np.linspace(0, 1, 7), "Cp": np.sin(np.arange(7.0))})
+    quads = TecplotZone("wing", {"X": np.arange(8.0), "Cp": np.array([0.5, -0.5])},
+                        quads=np.array([[0, 1, 2, 3], [4, 5, 6, 7]]), nodal=("X",))
+    write_tecplot(tmp_path / "s.dat", "test", [line, quads])
+    (t0, d0), (t1, d1) = read_tecplot(tmp_path / "s.dat")
+    assert (t0, t1) == ("body 0", "wing")
+    np.testing.assert_allclose(d0["Cp"], line.data["Cp"], rtol=1e-10)
+    np.testing.assert_allclose(d1["X"], np.arange(8.0))
+    np.testing.assert_allclose(d1["Cp"], [0.5, -0.5])
+
+
+def test_the_history_has_a_row_per_iteration_across_grids(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    atlas = SimpleNamespace(centres=np.stack(np.meshgrid(np.arange(3.0), np.arange(2.0), indexing="ij")),
+                            cells=6)
+    log = RunLog(tmp_path, console=None)
+
+    def block(n, start):
+        r = np.geomspace(start, start / 10, n)
+        return Monitors(r, np.stack([r, r, r, r], axis=1), 2 * r, np.full(n, 4), np.full(n, 10.0),
+                        np.full(n, 0.1), np.ones(n), np.full(n, 0.3), np.full(n, 0.02), np.full(n, -0.1))
+
+    for level in (1, 0):
+        log.level(level, atlas)
+        log.start(atlas, 4, 2)
+        log(0, block(5, 1.0), 1.0)
+        log(5, block(5, 0.1), 1.0)
+    columns, rows = log.table()
+    assert columns == history_columns(equation_names(4, 2), 2) and rows.shape == (20, len(columns))
+    saved = read_history(tmp_path / "history.csv")
+    np.testing.assert_array_equal(saved["Iteration"], np.arange(1, 21))
+    np.testing.assert_array_equal(saved["Level"], [1] * 10 + [0] * 10)
+    np.testing.assert_allclose(saved["Res_Max_X"], 2.0)                 # flat cell 4 of a 3 x 2 canvas
+    np.testing.assert_allclose(saved["CL"], 0.3)

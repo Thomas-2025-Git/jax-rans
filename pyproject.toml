@@ -15,6 +15,7 @@ dependencies = [
     "jax>=0.4.30",
     "numpy>=1.26",
     "scipy>=1.10",
+    "h5py>=3.8",
 ]
 keywords = ["CFD", "aerodynamics", "JAX", "RANS", "Spalart-Allmaras", "airfoil", "wing", "GPU", "differentiable", "adjoint"]
 classifiers = [
@@ -34,13 +35,13 @@ Repository = "https://github.com/giovannicatalani/jax-rans"
 Issues = "https://github.com/giovannicatalani/jax-rans/issues"
 
 [project.scripts]
-jaxrans = "jaxrans.__main__:main"
+jaxrans = "jaxrans.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "hypothesis>=6", "sympy>=1.12", "build>=1", "pyflakes>=3"]
 docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9,<10"]
 plot = ["matplotlib>=3.7"]
-cgns = ["h5py>=3.8"]
+cgns = []   # h5py is now required; the extra is kept so old install lines still work
 
 [tool.setuptools.packages.find]
 where = ["src"]

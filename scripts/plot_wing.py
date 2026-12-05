@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wall-pressure figures of a 3D wing result: user post-processing, not part of
-the library. Reads only the files a run writes (``*_surface.dat`` with columns
-``i k x y z cp``, ``*_fields.npz`` for the wall nodes, ``*_metadata.json``).
+the library. Reads only the files a run writes (``surface.dat`` for the face
+indices ``I K`` and Cp, ``volume.cgns`` for the wall nodes, ``summary.json``).
 
 * ``wing_cp_surfaces.png``: the upper and the lower surface in planform, each a
   filled contour plot of Cp on viridis (bands every 0.05, isobars every 0.1,
@@ -27,29 +27,22 @@ SURFACE, TEXT, TEXT_SECONDARY = "#fcfcfb", "#0b0b0b", "#52514e"
 CMAP = "viridis"          # perceptually uniform, colour-blind safe: low Cp (suction) dark, high light
 
 
-def read_table(path: Path) -> dict[str, np.ndarray]:
-    names = path.read_text().splitlines()[0].lstrip("#").split()
-    data = np.loadtxt(path, ndmin=2)
-    short = {"x_over_c": "x", "y_over_c": "y", "z_over_c": "z"}
-    return {short.get(n, n): data[:, k] for k, n in enumerate(names)}
-
-
 def load(directory: Path):
     """Wall nodes ``(3, ni+1, nk+1)``, face Cp ``(ni, nk)``, the upper and lower
     ``k`` ranges of faces, and the freestream."""
-    one = lambda suffix: next(directory.glob(f"*{suffix}"))  # noqa: E731
-    fields = np.load(one("_fields.npz"))
-    nodes = np.stack([fields[f"{c}_node_0"][:, 0, :] for c in "xyz"])
-    surface = read_table(one("_surface.dat"))
-    i, k = surface["i"].astype(int), surface["k"].astype(int)
+    from jaxrans.io.results import read_surface, read_volume
+
+    nodes = read_volume(directory / "volume.cgns")[0]["nodes"][:, :, 0, :]
+    surface = read_surface(directory / "surface.dat")
+    i, k = surface["I"].astype(int), surface["K"].astype(int)
     cp = np.full((i.max() + 1, k.max() + 1), np.nan)
-    cp[i, k] = surface["cp"]
+    cp[i, k] = surface["CoefPressure"]
     mid = nodes[:, nodes.shape[1] // 2, :-1]              # a mid-span section loop
     te = int(np.argmax(mid[0]))
     first, second = slice(0, te), slice(te, nodes.shape[2] - 1)
     upper, lower = (first, second) if mid[2, first].mean() > mid[2, second].mean() else (second, first)
-    meta = json.loads(one("_metadata.json").read_text())
-    return nodes, cp, upper, lower, meta["extra"]["case_setup"]["case"]["freestream"], directory.name
+    meta = json.loads((directory / "summary.json").read_text())
+    return nodes, cp, upper, lower, meta["case_files"]["case"]["freestream"], directory.name
 
 
 def node_values(face: np.ndarray) -> np.ndarray:

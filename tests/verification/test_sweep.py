@@ -67,3 +67,67 @@ def test_cli_arrangement() -> None:
     assert chains_of([1], [0.5, 0.6]) == [[Point(1, 0.5), Point(1, 0.6)]]
     assert chains_of([0, 1], [0.5, 0.6]) == [[Point(0, 0.5), Point(1, 0.5)], [Point(0, 0.6), Point(1, 0.6)]]
     assert chains_of([0, 1, 2, 3], [0.5], split=2) == [[Point(0, 0.5), Point(1, 0.5)], [Point(2, 0.5), Point(3, 0.5)]]
+
+
+def test_the_history_of_a_point_is_its_own_runs(case) -> None:
+    """Each point carries the per-iteration monitors of a single run: same rows."""
+    grid = case.grid()
+    point = Point(1.0, 0.5)
+    sweep = run_sweep(case, [[point]], grid)
+    single = run(at_point(case, point), grid)
+    (columns, rows), (single_columns, single_rows) = sweep.results[0].table, single.table
+    assert columns == single_columns and rows.shape == single_rows.shape
+    keep = [k for k, c in enumerate(columns) if c != "Time_s"]
+    np.testing.assert_allclose(rows[:, keep], single_rows[:, keep], rtol=1e-8, atol=1e-13)
+
+
+def test_the_command_line_writes_a_table_and_a_directory_per_point(tmp_path) -> None:
+    """``--alpha START STOP STEP``: a negative START is a number, not an option."""
+    from jaxrans.cli import main
+    from jaxrans.io.results import load_result
+
+    out = tmp_path / "cli"
+    assert main(["sweep", str(ROOT / "examples" / "naca0012_euler"), "--alpha", "-1", "1", "1", "--cold",
+                 *(f"--set={s}" for s in SETTINGS), "--out", str(out)]) == 0
+    rows = (out / "sweep.csv").read_text().splitlines()
+    assert rows[0].startswith("Point,Alpha,Mach,CL") and len(rows) == 4
+    assert [float(r.split(",")[1]) for r in rows[1:]] == [-1.0, 0.0, 1.0]
+    for point in ("M0.8000_a-1.00", "M0.8000_a+0.00", "M0.8000_a+1.00"):
+        saved = load_result(out / point)
+        assert saved.summary["sweep"]["point"] == point and saved.history["Iteration"][-1] > 0
+    assert (out / "log.txt").read_text().count("M0.8000_a+1.00") > 1
+
+
+def test_two_devices_give_the_one_device_answer(case) -> None:
+    """Slots split over two (CPU) devices; three points, so one slot is padding."""
+    import os
+    import subprocess
+    import sys
+    import textwrap
+
+    script = textwrap.dedent(f"""
+        import jax, numpy as np
+        from jaxrans import load_case
+        from jaxrans.sweep import Point, run_sweep
+        assert len(jax.devices()) == 2, jax.devices()
+        case = load_case({str(ROOT / "examples" / "naca0012_euler")!r}, {SETTINGS!r})
+        sweep = run_sweep(case, [[Point(a, 0.5)] for a in (0.0, 1.0, 2.0)])
+        assert sweep.timing.devices == 2
+        np.save("U.npy", np.stack([np.asarray(r.U) for r in sweep.results]))
+    """)
+    env = {**os.environ, "JAX_PLATFORMS": "cpu", "XLA_FLAGS": "--xla_force_host_platform_device_count=2",
+           "PYTHONPATH": str(ROOT / "src")}
+    workdir = Path(__file__).parent / "_two_devices"
+    workdir.mkdir(exist_ok=True)
+    try:
+        done = subprocess.run([sys.executable, "-c", script], cwd=workdir, env=env,
+                              capture_output=True, text=True, timeout=900)
+        assert done.returncode == 0, done.stderr[-2000:]
+        U = np.load(workdir / "U.npy")
+    finally:
+        for f in workdir.glob("*"):
+            f.unlink()
+        workdir.rmdir()
+    one = run_sweep(case, [[Point(a, 0.5)] for a in (0.0, 1.0, 2.0)], devices=1)
+    for k, result in enumerate(one.results):
+        np.testing.assert_allclose(U[k], np.asarray(result.U), rtol=1e-10, atol=1e-11)

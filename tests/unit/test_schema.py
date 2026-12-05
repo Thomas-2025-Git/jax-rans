@@ -8,7 +8,7 @@ import pytest
 
 from jaxrans.case import CaseError, parse_case
 from jaxrans.case.domain import GridSpec
-from jaxrans.case.schema import CONDITIONS_HELP, FAR_FIELD_MODELS, REFERENCE, REQUIRED, keys, reference
+from jaxrans.case.schema import CONDITIONS_HELP, FAR_FIELD_MODELS, REFERENCE, REQUIRED, Key, keys, reference
 from jaxrans.core.config import ImplicitConfig
 from jaxrans.mesh.block import CONDITION_KINDS
 from jaxrans.numerics.boundary import FAR_FIELDS
@@ -56,3 +56,11 @@ def test_an_integer_key_refuses_a_fraction() -> None:
     doc["domain"]["cells_airfoil"] = 32.5
     with pytest.raises(CaseError, match="cells_airfoil' must be an integer"):
         parse_case(doc, {})
+
+
+def test_a_boolean_key_takes_true_and_false_only() -> None:
+    key = Key("flag", "boolean", False, "")
+    key.check("section.flag", True)
+    key.check("section.flag", False)
+    with pytest.raises(TypeError, match="must be a boolean"):
+        key.check("section.flag", 1)

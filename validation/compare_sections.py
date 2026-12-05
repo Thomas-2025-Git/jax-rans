@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a 3D wing run's sectional Cp with the ONERA M6 references.
 
-Cuts the run's wall table (``*_surface.dat``: ``i k x y z cp ...``) at the
+Cuts the run's wall table (``surface.dat``: block, ``i k``, ``x y z``, Cp per face) at the
 seven span stations of the experiment, ``eta = y / b`` = 0.20, 0.44, 0.65, 0.80,
 0.90, 0.96, 0.99 (sections.py), and prints per station and surface the
 max and RMS difference over 0.02 <= x/c <= 0.98 against
@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import re
 from pathlib import Path
 
 import numpy as np
 
-from jaxrans.plot import read_table
+from jaxrans.io.results import read_surface
 from sections import section
 
 from compare_surface import critical_cp, differences, shock_position
@@ -100,10 +101,12 @@ def main() -> int:
     parser.add_argument("--plot", type=Path, help="also draw the sections to this figure")
     args = parser.parse_args()
     directory = Path(args.result)
-    meta = json.loads(next(directory.glob("*_metadata.json")).read_text())["extra"]
-    flow = meta["case_setup"]["case"]["freestream"]
-    surface = read_table(next(directory.glob("*_surface.dat")))
-    surface = {{"x_over_c": "x", "y_over_c": "y", "z_over_c": "z"}.get(k, k): v for k, v in surface.items()}
+    meta = json.loads((directory / "summary.json").read_text())
+    meta["cells"] = meta["grid"]["cells"]
+    flow = meta["case_files"]["case"]["freestream"]
+    wall = read_surface(directory / "surface.dat")
+    surface = {"block": wall["Block"], "i": wall["I"], "k": wall["K"], "x": wall["X"], "y": wall["Y"],
+               "z": wall["Z"], "cp": wall["CoefPressure"]}
     cp_star = critical_cp(flow["mach"])
     exp = experiment(flow.get("alpha_deg", 0.0))
     level = CFL3D_LEVELS.get(int(meta["cells"]))
@@ -133,7 +136,8 @@ def main() -> int:
 def plot_sections(surface, exp, cfd, level, title: str, out: Path) -> None:
     """Cp at the seven stations: this code (solid), CFL3D on the same grid
     (dashed), the experiment (markers); the stations on the planform."""
-    from jaxrans.plot import SERIES, SURFACE, TEXT_SECONDARY, _figure, _save
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from plotting import SERIES, SURFACE, TEXT_SECONDARY, _figure, _save
 
     fig, axes = _figure(nrows=2, ncols=4, figsize=(15.0, 7.4))
     for n, (ax, eta) in enumerate(zip(axes.flat, STATIONS)):

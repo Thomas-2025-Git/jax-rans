@@ -20,12 +20,12 @@
         "mach": 0.15,
         "alpha_deg": 10.0,
         "reynolds": 6000000.0,
-        "temperature": 540.0
+        "temperature_K": 300.0
     },
     "material_properties": {
         "specific_heat_ratio": 1.4,
         "dynamic_viscosity": "sutherland",
-        "sutherland_temperature": 198.6,
+        "sutherland_temperature_K": 110.33333333,
         "prandtl_number": 0.72
     },
     "turbulence": {

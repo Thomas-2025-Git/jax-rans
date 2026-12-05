@@ -3,7 +3,7 @@
     from jaxrans import load_case, run
 
     case = load_case("examples/naca0012_euler")
-    result = run(case)              # progress=None: silent
+    result = run(case)              # silent; run(case, log=RunLog()) prints
     result.write()                  # -> <case output>/<case name>/
 
 ``run`` composes the residual (discretization), the case's pseudo-time path
@@ -13,7 +13,7 @@ or validation, which live in ``validation/``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -21,20 +21,19 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from .core.state import conservative_to_primitive
 from .mesh.atlas import Atlas
 from .mesh.coarsen import prolong
 from .mesh.quality import quality
-from .numerics.residual import make_residual
+from .numerics.residual import make_residual, swept_atlas
 from .numerics.slabs import SlabAtlas
 from .case import Case
-from .post.forces import Forces, integrate_forces, surface
-from .io.output import ResultWriter
+from .post.forces import Forces, force_coefficients, integrate_forces, surface
+from .io.monitor import RunLog, write_history_csv
+from .io.results import HISTORY, SUMMARY, SURFACE, VOLUME, config_record, write_summary, write_surface, write_volume
+from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit
 from .solvers.driver import ConvergenceHistory, run_to_steady
-
-Progress = Callable[[int, float, float, Forces], None]
-"""``(iteration, residual, orders dropped, forces) -> None``, once per block."""
+from .solvers.monitors import Monitors
 
 
 SETTLED_CL_SPREAD = 1e-4
@@ -115,6 +114,8 @@ class Result:
     cl_history: np.ndarray
     timing: Timing
     levels: tuple[dict, ...] = ()
+    table: tuple[tuple[str, ...], np.ndarray] = ((), np.zeros((0, 0)))
+    """Every iteration's monitors (``io/monitor.py``), all grids of a sequence."""
 
     @property
     def seconds(self) -> float:
@@ -133,72 +134,84 @@ class Result:
         return surface(self.U, self.grid, self.case.flow)
 
     def write(self, directory: str | Path | None = None, extra: dict | None = None) -> Path:
-        """Write fields, wall distributions, residual and lift histories, and
-        the resolved case with provenance, to ``directory`` (default:
-        ``<case output>/<case name>``). Returns the directory."""
+        """Write ``volume.cgns``, ``surface.dat``, ``history.csv`` and
+        ``summary.json`` (``io/results.py``) to ``directory`` (default:
+        ``<case output>/<case name>``); ``extra`` joins the summary. Returns the directory."""
         directory = Path(directory) if directory is not None else self.case.output / self.case.name
-        writer = ResultWriter(directory, case_name=self.case.name)
-        writer.write_metadata(
-            {"flow": self.case.flow, "numerics": self.case.numerics, "implicit": self.case.implicit},
-            extra={
-                "case_setup": self.case.raw,
-                "grid": self.case.grid_spec.describe(self.case.directory),
-                "cells": self.cells,
-                "grid_quality": quality(self.grid.mesh).record(),
-                "bodies": [dict(zip(("cl", "cd", "cm"), b)) for b in self.forces.bodies],
-                "cl": self.forces.cl, "cd": self.forces.cd,
-                "cd_friction": self.forces.cd_friction, "cm": self.forces.cm,
-                "exit_reason": self.history.reason,
-                "orders_dropped": self.history.orders_dropped,
-                "iterations": self.history.n_iters,
-                "seconds": self.seconds,
-                "cl_spread": self.cl_spread,
-                "timing": self.timing.record(),
-                **({"grid_sequencing": list(self.levels)} if self.levels else {}),
-                **(extra or {}),
-            },
-        )
-        writer.write_residual_history(self.history.residual)
-        writer.write_lift_history(self.cl_history, self.case.block_iters)
-        writer.write_surface(self.surface())
-        blocks = [np.asarray(u) for u in self.grid.unpack(self.U)]
-        writer.write_fields(blocks, [np.asarray(b.nodes) for b in self.grid.mesh])
-        if self.grid.dim == 3:
-            for k, (U, b) in enumerate(zip(blocks, self.grid.mesh)):
-                writer.write_vts(np.asarray(b.nodes), cell_fields(U, self.case.flow.gamma), k)
+        directory.mkdir(parents=True, exist_ok=True)
+        case, grid = self.case, self.grid
+        residual, distance = residual_and_distance(case, grid, self.U)
+        title = f"{case.name}: {case.description}" if case.description else case.name
+        mesh = grid.mesh
+        write_volume(directory / VOLUME, mesh, volume_fields(case, grid, self.U, residual, distance),
+                     case.flow, title)
+        write_surface(directory / SURFACE, wall_fields(case, grid, self.U, distance), grid.walls.faces, title)
+        columns, rows = self.table
+        if len(columns):
+            write_history_csv(directory / HISTORY, columns, rows)
+        write_summary(directory / SUMMARY, {
+            "case": case.name, "description": case.description,
+            "forces": {"cl": self.forces.cl, "cd": self.forces.cd, "cd_friction": self.forces.cd_friction,
+                       "cm": self.forces.cm, **({"cy": self.forces.cy} if self.forces.cy else {}),
+                       "bodies": [dict(zip(("cl", "cd", "cm"), b)) for b in self.forces.bodies]},
+            "convergence": {"exit_reason": self.history.reason, "iterations": self.history.n_iters,
+                            "orders_dropped": self.history.orders_dropped, "cl_spread": self.cl_spread,
+                            **({"grid_sequencing": list(self.levels)} if self.levels else {})},
+            "timing": self.timing.record(),
+            "grid": {"source": case.grid_spec.describe(case.directory), "cells": self.cells,
+                     "quality": quality(mesh).record()},
+            "flow": asdict(case.flow),
+            **({"freestream": asdict(case.freestream)} if case.freestream is not None else {}),
+            "case_files": case.raw,
+            "resolved": config_record(case),
+            **(extra or {}),
+        })
         return directory
 
 
-def cell_fields(U: np.ndarray, gamma: float) -> dict[str, np.ndarray]:
-    """Density, velocity, pressure and Mach number of a 3D block, for ParaView."""
-    rho, velocity, p = (np.asarray(a) for a in conservative_to_primitive(jnp.asarray(U), gamma, 3))
-    mach = np.linalg.norm(velocity, axis=0) / np.sqrt(gamma * p / rho)
-    return {"density": rho, "velocity": velocity, "pressure": p, "mach": mach}
+def settled(numerics, coefficients: np.ndarray, peak: float, last: float) -> bool:
+    """Whether a run's forces have settled (``coefficients`` ``(3, n_blocks)``:
+    CL, CD, CM at each block's end) on a residual at least
+    ``numerics.settle_orders`` below its ``peak``."""
+    if numerics.forces_tol is None or not (peak > 0.0 and last > 0.0):
+        return False
+    return (np.log10(peak / last) >= numerics.settle_orders
+            and all(cl_spread(h) < numerics.forces_tol for h in coefficients))
 
 
 def make_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
                  distance: Array | None = None, mu_inf: Array | None = None,
-                 initial: Array | None = None) -> tuple[Callable, object]:
+                 initial: Array | None = None, monitors: bool = False) -> tuple[Callable, object]:
     """``(step, initial state)`` of the case's pseudo-time path; ``freestream``
     (``(4,)`` primitives) and ``mu_inf`` (``M / Re``), possibly traced, are
-    how a polar or a sweep maps it over angles and Mach numbers. ``initial``
+    how a sweep maps it over angles and Mach numbers. ``initial``
     (a field on this grid) replaces the freestream start in the physical
     cells; ghosts and canvas gaps keep the new freestream, and the solver
-    control (CFL, residual reference) starts afresh."""
+    control (CFL, residual reference) starts afresh. ``monitors``: the step
+    reports ``Monitors``, forces after the step included."""
     flow, numerics = case.flow, case.numerics
     operator = make_residual(grid, flow, numerics, freestream=freestream, distance=distance, mu_inf=mu_inf)
     if numerics.solver == "implicit":
         jacobian = None if case.implicit.jacobian == "exact" else make_residual(
             grid, flow, numerics, first_order=True, freestream=freestream, distance=operator.distance,
             mu_inf=mu_inf)
-        step = implicit.make_newton_step(operator, case.implicit, jacobian)
+        step = implicit.make_newton_step(operator, case.implicit, jacobian, monitors=monitors)
         state = implicit.initial_state(operator, case.implicit, dtype=numerics.dtype)
     else:
-        step = explicit.make_rk_step(operator, scheme=case.rk_scheme)
+        step = explicit.make_rk_step(operator, scheme=case.rk_scheme, monitors=monitors)
         state = explicit.initial_state(operator, dtype=numerics.dtype)
     if initial is not None:
         state = state._replace(U=warm_start(state.U, initial, grid))
-    return step, state
+    if not monitors:
+        return step, state
+    reference = case.grid_spec.force_reference()
+
+    def with_forces(current):
+        advanced, report = step(current)
+        c = force_coefficients(advanced.U, grid, flow, reference, freestream=freestream, mu_inf=mu_inf)
+        return advanced, report._replace(cl=c["cl"], cd=c["cd"], cm=c["cm"])
+
+    return with_forces, state
 
 
 def warm_start(fresh: Array, initial: Array, grid: Atlas) -> Array:
@@ -210,37 +223,36 @@ def warm_start(fresh: Array, initial: Array, grid: Atlas) -> Array:
     return jnp.where(grid.interior, initial, fresh)
 
 
-def run(case: Case, grid: Atlas | None = None, progress: Progress | None = None,
-        on_level: Callable[[int, Atlas], None] | None = None, devices: Sequence | None = None,
+def run(case: Case, grid: Atlas | None = None, log: RunLog | None = None, devices: Sequence | None = None,
         *, initial: Array | None = None) -> Result:
     """March ``case`` to steady state on ``grid`` (default: ``case.grid()``),
-    after its ``sequencing`` coarser grids, each started from the one before;
-    ``on_level(level, grid)`` announces each grid (0: the case's own).
-    ``devices`` (two or more) split the state in slabs along the canvas's
-    first axis, one per device (``numerics/slabs.py``). Only the case's own
-    grid is split; its coarser levels, small, run on one device.
-    ``initial``, a field on ``grid`` (a previous solution at nearby
-    conditions), starts the run instead of the freestream, without grid
-    sequencing (``make_stepper``)."""
+    after its ``sequencing`` coarser grids, each started from the one before.
+    ``log`` (default: silent) follows the run: console lines and
+    ``history.csv`` (``io/monitor.py``). ``devices`` (two or more) split the
+    state in slabs along the canvas's first axis, one per device
+    (``numerics/slabs.py``). Only the case's own grid is split; its coarser
+    levels, small, run on one device. ``initial``, a field on ``grid`` (a
+    previous solution at nearby conditions), starts the run instead of the
+    freestream, without grid sequencing (``make_stepper``)."""
     grid = case.grid() if grid is None else grid
+    log = RunLog(console=None) if log is None else log
     devices = tuple(devices) if devices is not None and len(devices) > 1 else None
     if initial is not None:
-        return _march(case, grid, progress, None, devices, initial=initial)
+        return replace(_march(case, grid, log, None, devices, initial=initial), table=log.table())
     levels, start = [], None
     for level in range(case.sequencing, 0, -1):
         coarse = case.grid(coarsen=level)
-        if on_level is not None:
-            on_level(level, coarse)
-        r = _march(case, coarse, progress, start)
+        log.level(level, coarse)
+        r = _march(case, coarse, log, start)
         levels.append({"cells": coarse.cells, "iterations": r.history.n_iters, "seconds": r.seconds,
                        "exit_reason": r.history.reason, "cl": r.forces.cl, "cd": r.forces.cd})
         start = (r.U, coarse)
-    if levels and on_level is not None:
-        on_level(0, grid)
-    return replace(_march(case, grid, progress, start, devices), levels=tuple(levels))
+    if levels:
+        log.level(0, grid)
+    return replace(_march(case, grid, log, start, devices), levels=tuple(levels), table=log.table())
 
 
-def _march(case: Case, grid: Atlas, progress: Progress | None, start: tuple[Array, Atlas] | None,
+def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | None,
            devices: Sequence | None = None, *, initial: Array | None = None) -> Result:
     """One grid to steady state, from freestream, from ``start``, a coarser
     grid's solution ``(U, atlas)``, or from ``initial`` on this grid."""
@@ -248,28 +260,26 @@ def _march(case: Case, grid: Atlas, progress: Progress | None, start: tuple[Arra
     length = case.grid_spec.force_reference()
     if devices:
         grid = SlabAtlas.of(grid, devices)
-    step, state = make_stepper(case, grid, initial=initial)
+    step, state = make_stepper(case, grid, initial=initial, monitors=True)
     if start is not None:
         state = state._replace(U=prolong(*start, grid, state.U))
+    log.start(swept_atlas(grid, flow), state.U.shape[0], swept_atlas(grid, flow).components)
 
     cl_history: list[float] = []
     coefficients: list[tuple[float, float, float]] = []
     peak = [0.0]
 
-    def on_block(index: int, current, residuals: np.ndarray) -> bool:
+    def on_block(index: int, current, monitors: Monitors) -> bool:
+        residuals = monitors.residual
         finite = residuals[np.isfinite(residuals)]
         if finite.size:
             peak[0] = max(peak[0], float(finite.max()))
-        forces = integrate_forces(current.U, grid, flow, length)
-        cl_history.append(forces.cl)
-        coefficients.append((forces.cl, forces.cd, forces.cm))
-        if progress is not None:
-            last = float(residuals[-1])
-            orders = float(np.log10(peak[0] / last)) if peak[0] > 0.0 and last > 0.0 else 0.0
-            progress((index + 1) * case.block_iters, last, orders, forces)
+        last = (float(monitors.cl[-1]), float(monitors.cd[-1]), float(monitors.cm[-1]))
+        cl_history.append(last[0])
+        coefficients.append(last)
+        log(index * case.block_iters, monitors, peak[0])
         # NaN (too few blocks) compares false: a short run never stops here.
-        return numerics.forces_tol is not None and all(
-            cl_spread(h) < numerics.forces_tol for h in np.transpose(coefficients))
+        return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]))
 
     state, history = run_to_steady(
         step, state,

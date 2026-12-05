@@ -21,7 +21,8 @@ from pathlib import Path
 import numpy as np
 
 from jaxrans import load_case, run, sensitivity
-from jaxrans.plot import SERIES, TEXT_SECONDARY, _figure, _save
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from plotting import SERIES, TEXT_SECONDARY, _figure, _save  # noqa: E402
 
 COLUMNS = "alpha_deg cl cd dcl_dalpha dcd_dalpha orders_dropped linear_residual"
 

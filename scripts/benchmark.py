@@ -9,8 +9,8 @@ that compares devices and grid sizes. ``JAX_PLATFORMS=cpu`` forces the CPU.
     python scripts/benchmark.py examples/naca0012_sa
     python scripts/benchmark.py validation/cases/tmr_naca0012_sa_a10 --set case.domain.file=data/grids/n0012_897-257.p2dfmt.gz
 
-With ``--batches`` it measures instead the throughput of a batched polar
-(``jaxrans.polar``) for each batch size on each device count: the same
+With ``--batches`` it measures instead the throughput of a batched sweep of
+cold points (``jaxrans.sweep``) for each batch size on each device count: the same
 ``--iterations`` Newton steps every time (the residual tolerance is made
 unreachable), steady rate, compilation excluded, written as JSON:
 
@@ -49,7 +49,7 @@ def timed(fn, *args, repeats: int) -> float:
 
 def batch_throughput(args) -> int:
     from jaxrans.io.output import environment_record, git_revision
-    from jaxrans.polar import run_polar
+    from jaxrans.sweep import Point, run_sweep
 
     overrides = (*args.overrides, f"numerical.convergence.max_iters={args.iterations}",
                  "numerical.convergence.tol=1e-300")
@@ -58,10 +58,11 @@ def batch_throughput(args) -> int:
     rows = []
     for devices in map(int, args.devices.split(",")):
         for cases in (b for b in map(int, args.batches.split(",")) if b >= devices):
-            timing = run_polar(case, np.linspace(-2.0, 5.5, cases), grid=grid, devices=devices).timing
-            rows.append(timing.record())
-            print(f"{devices} device(s), {cases:3d} angles: {1e3 * timing.per_iteration:8.1f} ms per iteration, "
-                  f"{timing.case_iterations_per_second:7.1f} angle-iterations/s")
+            chains = [[Point(a, case.flow.mach)] for a in np.linspace(-2.0, 5.5, cases)]
+            timing = run_sweep(case, chains, grid, continuation=False, devices=devices).timing
+            rate = timing.iterations / (timing.total - timing.compile)
+            rows.append({**timing.record(), "case_iterations_per_s": rate})
+            print(f"{devices} device(s), {cases:3d} angles: {rate:7.1f} angle-iterations/s")
     for row in rows:
         row["speedup"] = row["case_iterations_per_s"] / rows[0]["case_iterations_per_s"]
     args.out.parent.mkdir(parents=True, exist_ok=True)

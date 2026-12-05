@@ -114,7 +114,9 @@ class NumericsConfig:
     """Discretization and stepping (``docs/case_reference.md``). ``tol`` is relative
     to the residual's running peak; ``forces_tol`` the largest spread of CL, CD
     and CM over the last quarter of a run for it to stop as settled (``None``:
-    never); ``far_field`` keys ``numerics.boundary.FAR_FIELDS``."""
+    never), once the residual has also fallen ``settle_orders`` orders of
+    magnitude from its peak (forces frozen on an unconverged field are not an
+    answer); ``far_field`` keys ``numerics.boundary.FAR_FIELDS``."""
 
     flux: str = "hllc"
     limiter: str = "minmod"
@@ -122,6 +124,7 @@ class NumericsConfig:
     max_iters: int = 40_000
     tol: float = 1.0e-12
     forces_tol: float | None = 1.0e-4
+    settle_orders: float = 2.0
     n_ghost: int = 2
     solver: str = "explicit"
     far_field: str = "characteristic"

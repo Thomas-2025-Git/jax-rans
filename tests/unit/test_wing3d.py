@@ -116,7 +116,7 @@ def test_check_reports_a_3d_grid(tmp_path, capsys) -> None:
     extent, no 2D picture."""
     import json
 
-    from jaxrans.__main__ import main
+    from jaxrans.cli import main
 
     case = {"general": {"case_name": "m6_check"},
             "domain": {"grid": "file", "file": str(M6_SAMPLE), "reference_area": 1.15,
@@ -127,17 +127,11 @@ def test_check_reports_a_3d_grid(tmp_path, capsys) -> None:
             "freestream": {"mach": 0.84, "alpha_deg": 3.06}}
     (tmp_path / "case.json").write_text(json.dumps(case))
     (tmp_path / "numerical.json").write_text("{}")
-    assert main([str(tmp_path), "--check", "--out", str(tmp_path / "out")]) == 0
+    assert main(["mesh", str(tmp_path), "--out", str(tmp_path / "out")]) == 0
     out = capsys.readouterr().out
-    assert "patch 'wall': slip_wall, 1920 faces" in out and "patch 'symmetry': symmetry, 3072 faces" in out
-    assert "wall: 1920 faces" in out and "picture is 2D only" in out
+    assert "patch    'wall': slip_wall, 1920 faces" in out and "patch    'symmetry': symmetry, 3072 faces" in out
+    assert "1920 wall faces" in out and (tmp_path / "out" / "grid.cgns").is_file()
+    from jaxrans.mesh.cgns import read_cgns
 
-
-def test_2d_figures_refuse_a_3d_result(tmp_path) -> None:
-    np.savez(tmp_path / "w_fields.npz", n_blocks=1, U_0=np.zeros((5, 1, 1, 1)), x_node_0=np.zeros((2, 2, 2)),
-             y_node_0=np.zeros((2, 2, 2)), z_node_0=np.zeros((2, 2, 2)))
-    (tmp_path / "w_metadata.json").write_text("{}")
-    from jaxrans.plot import load_result
-
-    with pytest.raises(SystemExit, match="3D result"):
-        load_result(tmp_path)
+    (block,) = read_cgns(tmp_path / "out" / "grid.cgns", dim=3)
+    assert {d.name for d in block.declared} == {"wall", "symmetry", "farfield"}

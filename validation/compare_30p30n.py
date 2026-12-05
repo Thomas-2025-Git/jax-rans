@@ -20,6 +20,8 @@ from pathlib import Path
 
 import numpy as np
 
+from jaxrans.io.results import read_surface
+
 ROOT = Path(__file__).resolve().parents[1]
 REFS = ROOT / "validation/references/jaxa_30p30n"
 NAMES = ("slat", "main", "flap")
@@ -46,7 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--alpha", type=float, default=5.5)
     p.add_argument("--margin", type=float, default=0.05)
     args = p.parse_args(argv)
-    ours = np.loadtxt(next(Path(args.result).glob("*_surface.dat")), comments="#")   # x y body cp cf
+    wall = read_surface(Path(args.result) / "surface.dat")
+    ours = np.column_stack([wall["X"], wall["Y"], wall["Body"], wall["CoefPressure"]])   # x y body cp
     rans = np.loadtxt(REFS / f"cp_rans_jaxa_aoa{args.alpha:.1f}.dat", comments="#")      # x y cp
     bodies = sorted(set(ours[:, 2].astype(int)))
     if len(bodies) != 3:

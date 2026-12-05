@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a run's wall Cp and Cf with published distributions.
 
-Reads the ``*_surface.dat`` that a run writes (x, Cp, Cf around the wall:
+Reads the ``surface.dat`` that a run writes (x, Cp, Cf around the wall:
 trailing edge, lower surface, leading edge, upper surface), splits it into
 surfaces at the leading edge, interpolates ours onto each reference's stations
 and prints the differences over 0.02 <= x <= 0.98 -- away from the
@@ -33,13 +33,16 @@ Examples:
 from __future__ import annotations
 
 import argparse
-import glob
+import sys
 import json
 from pathlib import Path
 
 import numpy as np
 
-from jaxrans.plot import load_result, plot_surface, read_table
+from jaxrans.io.results import read_surface
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from plotting import load_result, plot_surface  # noqa: E402
 
 REFERENCES = Path(__file__).resolve().parent / "references"
 GAMMA = 1.4
@@ -171,8 +174,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--plot", type=Path, help="also draw Cp against the references to this file")
     args = p.parse_args(argv)
     references = reference_set(args.reference)
-    surface = read_table(Path(glob.glob(str(args.result / "*_surface.dat"))[0]))
-    mach = json.loads(Path(glob.glob(str(args.result / "*_metadata.json"))[0]).read_text())["config"]["flow"]["mach"]
+    wall = read_surface(args.result / "surface.dat")
+    surface = {"x": wall["X"], "cp": wall["CoefPressure"], **({"cf": wall["CoefFriction"]} if "CoefFriction" in wall else {})}
+    mach = json.loads((args.result / "summary.json").read_text())["flow"]["mach"]
     x, cp = surface["x"], surface["cp"]
     upper, lower = upper_lower(x, cp)
     ours = {"Cp upper": upper, "Cp lower": lower}

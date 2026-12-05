@@ -22,13 +22,13 @@
         "mach": 0.729,
         "alpha_deg": 2.31,
         "reynolds": 6500000.0,
-        "temperature": 460.0,
-        "notes": "Wind-tunnel-corrected case 6 (nominal M 0.725, alpha 2.92), as NPARC runs it; 460 R is NPARC's static temperature."
+        "temperature_K": 255.55555556,
+        "notes": "Wind-tunnel-corrected case 6 (nominal M 0.725, alpha 2.92), as NPARC runs it; NPARC's static temperature is 460 R (255.56 K)."
     },
     "material_properties": {
         "specific_heat_ratio": 1.4,
         "dynamic_viscosity": "sutherland",
-        "sutherland_temperature": 198.6,
+        "sutherland_temperature_K": 110.33333333,
         "prandtl_number": 0.72
     },
     "turbulence": {

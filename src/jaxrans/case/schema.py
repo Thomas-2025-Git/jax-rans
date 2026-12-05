@@ -33,7 +33,7 @@ MADE = GENERATED + SECTION
 @dataclass(frozen=True)
 class Key:
     name: str
-    type: str                                 # number, integer, string, list; "|null" if null is allowed
+    type: str                                 # number, integer, boolean, string, list; "|null" if null is allowed
     default: Any
     help: str
     choices: tuple[str, ...] | None = None
@@ -50,6 +50,7 @@ class Key:
         base = self.type.split("|")[0]
         ok = {"number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
               "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+              "boolean": lambda v: isinstance(v, bool),
               "string": lambda v: isinstance(v, str),
               "list": lambda v: isinstance(v, list)}[base](value)
         if not ok:
@@ -110,8 +111,8 @@ CASE: dict[str, tuple[Key, ...]] = {
         Key("even_cells", "integer", 4, "every edge's cell count a multiple of this (4: two grid-sequencing "
             "levels)", grids=SECTION),
         Key("file", "string", None, "the grid file: Plot3D (formatted or unformatted, either byte order, "
-            "2D or 3D, single- or multi-block, iblank, gzip) or CGNS in HDF5 storage (structured zones; "
-            "`pip install h5py`); for `multi_element`, a file of curves holding every element (a point count, "
+            "2D or 3D, single- or multi-block, iblank, gzip) or CGNS in HDF5 storage (structured zones); "
+            "for `multi_element`, a file of curves holding every element (a point count, "
             "then the points, per curve; curves join into closed contours) or a `.hug` file (the element count, then per "
             "element a point count and its points, lower to upper trailing-edge corner)", grids=("file", "multi_element"),
             required_for=("file",)),
@@ -137,15 +138,21 @@ CASE: dict[str, tuple[Key, ...]] = {
         Key("alpha_deg", "number", 0.0, "incidence, degrees (streamwise when swept)"),
         Key("sweep_deg", "number|null", None, "2D grids: sweep of an infinite swept wing (2.5D), degrees, "
             "the spanwise velocity M cos(alpha) sin(sweep); `null` is plain 2D (docs/swept.md)"),
-        Key("reynolds", "number|null", None, "per unit length of the grid (per chord for a grid of unit "
-            "chord); `null` is inviscid"),
-        Key("temperature", "number", None, "absolute, in the unit of `sutherland_temperature`; "
-            "Sutherland's law needs it"),
+        Key("reynolds", "number|null", None, "Reynolds number per unit length of the grid (per chord for a "
+            "grid of unit chord); give it, or `altitude_m`, or `pressure_Pa`; none of the three: inviscid"),
+        Key("temperature_K", "number|null", None, "static temperature, kelvin; with `reynolds` "
+            "(default 288.15) or `pressure_Pa`", default_text="288.15 with `reynolds`"),
+        Key("altitude_m", "number|null", None, "standard atmosphere (0 to 20 km) for the temperature and "
+            "pressure; needs `length_unit_m`"),
+        Key("pressure_Pa", "number|null", None, "static pressure; needs `temperature_K` and `length_unit_m`"),
+        Key("length_unit_m", "number|null", None, "metres per grid unit (the chord in metres for a grid of "
+            "unit chord): sets the Reynolds number with `altitude_m` or `pressure_Pa`"),
     ),
     "material_properties": (
         Key("specific_heat_ratio", "number", constants.GAMMA_AIR, ""),
-        Key("dynamic_viscosity", "string", "constant", "viscous cases only", choices=("constant", "sutherland")),
-        Key("sutherland_temperature", "number", None, "198.6 (R) or 110.3 (K)"),
+        Key("dynamic_viscosity", "string", "sutherland", "viscosity law: `sutherland` (temperature-dependent) "
+            "or `constant`", choices=("constant", "sutherland")),
+        Key("sutherland_temperature_K", "number", 110.4, "Sutherland's constant of air, kelvin"),
         Key("prandtl_number", "number", constants.PRANDTL_LAMINAR, "the one implemented"),
     ),
     "turbulence": (
@@ -192,6 +199,8 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
     "convergence": (
         Key("max_iters", "integer", _N.max_iters, "iteration ceiling"),
         Key("tol", "number", _N.tol, "residual drop from its running peak"),
+        Key("settle_orders", "number", _N.settle_orders, "least drop of the residual from its peak, orders of "
+            "magnitude, for `forces_tol` to stop a run as settled"),
         Key("forces_tol", "number|null", _N.forces_tol, "stop once CL, CD and CM each vary by less than "
             "this over the last quarter of the iterations (at least four blocks there); null: run to `tol` "
             "or `max_iters`"),

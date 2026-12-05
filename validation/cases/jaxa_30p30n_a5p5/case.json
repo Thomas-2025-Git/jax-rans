@@ -22,13 +22,13 @@
         "mach": 0.17,
         "alpha_deg": 5.5,
         "reynolds": 1710000.0,
-        "temperature": 295.56,
+        "temperature_K": 295.56,
         "notes": "APC-IV/V 2D task (JAXA); 5.5 deg is the open-air angle equivalent to the wind tunnel's 7 deg."
     },
     "material_properties": {
         "specific_heat_ratio": 1.4,
         "dynamic_viscosity": "sutherland",
-        "sutherland_temperature": 110.4,
+        "sutherland_temperature_K": 110.4,
         "prandtl_number": 0.72
     },
     "turbulence": {

@@ -18,6 +18,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from ..numerics.residual import ResidualOperator
+from .monitors import report
 
 # Stage coefficients alpha_k for U^(k) = U^n - alpha_k dt/V R(U^(k-1)).
 RK_SCHEMES: dict[str, tuple[float, ...]] = {
@@ -46,9 +47,10 @@ class SolverState(NamedTuple):
 
 
 def make_rk_step(
-    operator: ResidualOperator, scheme: str = "rk5_jameson"
+    operator: ResidualOperator, scheme: str = "rk5_jameson", monitors: bool = False
 ) -> Callable[[SolverState], tuple[SolverState, Array]]:
-    """``step(state) -> (state, residual norm)`` of the ``RK_SCHEMES[scheme]`` sequence."""
+    """``step(state) -> (state, residual norm)`` of the ``RK_SCHEMES[scheme]``
+    sequence; ``monitors``: ``driver.Monitors`` instead of the norm."""
     alphas = get_rk_scheme(scheme)
     volume = operator.grid.volume
 
@@ -66,7 +68,10 @@ def make_rk_step(
         for alpha in alphas[1:]:
             u_new = u_old - alpha * factor * operator.residual(u_new)
 
-        return SolverState(U=u_new), norm
+        if not monitors:
+            return SolverState(U=u_new), norm
+        nan = jnp.full((), jnp.nan, residual.dtype)
+        return SolverState(U=u_new), report(operator, residual, norm, nan, nan, nan)
 
     return step
 

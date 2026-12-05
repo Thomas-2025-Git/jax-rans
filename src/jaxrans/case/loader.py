@@ -24,6 +24,7 @@ from ..mesh.mesh import assign_conditions, patches, scale_x
 from ..mesh.quality import quality
 from . import schema
 from .domain import ELEMENT_KEYS, PATCH_RULE_KEYS, GridSpec
+from .freestream import Freestream, resolve as resolve_freestream
 
 CASE_FILE, NUMERICAL_FILE = "case.json", "numerical.json"
 
@@ -50,6 +51,10 @@ class Case:
     directory: Path
     raw: dict[str, Any] = field(compare=False, repr=False)
     sequencing: int = 0
+    freestream: Freestream | None = field(default=None, compare=False)
+    """The freestream in physical units (case/freestream.py)."""
+    warnings: tuple[str, ...] = ()
+    """Inputs worth a second look (implausible values)."""
 
     def grid(self, coarsen: int = 0) -> Atlas:
         """The grid, every patch given its condition, packed for the solver;
@@ -76,8 +81,10 @@ class Case:
 # --- Parsing ------------------------------------------------------------------
 
 
-def _section(doc: dict, file: str, name: str, required: bool = False) -> dict:
-    """``doc[name]`` with unknown keys refused and ``notes`` dropped."""
+def _section(doc: dict, file: str, name: str, required: bool = False,
+             renamed: dict[tuple[str, str], str] | None = None) -> dict:
+    """``doc[name]`` with unknown keys refused (a ``renamed`` one with its new
+    name) and ``notes`` dropped."""
     if name not in doc:
         if required:
             raise CaseError(f"missing section '{name}'")
@@ -87,6 +94,9 @@ def _section(doc: dict, file: str, name: str, required: bool = False) -> dict:
         raise CaseError(f"'{name}' must be an object, got {type(section).__name__}")
     allowed = schema.keys(file, name)
     unknown = set(section) - set(allowed) - {"notes"}
+    for key in sorted(unknown):
+        if (name, key) in (renamed or {}):
+            raise CaseError(f"'{name}.{key}' is now {renamed[(name, key)]}")
     if unknown:
         raise CaseError(f"unknown key(s) {sorted(f'{name}.{k}' for k in unknown)}; "
                         f"allowed: {sorted(allowed)}")
@@ -168,46 +178,53 @@ def _check_elements(elements: list, kind: str, file: str | None) -> None:
             raise CaseError(f"'domain.elements': {error}") from None
 
 
-def _flow(case_doc: dict) -> FlowConditions:
-    given = {name: _section(case_doc, CASE_FILE, name, required=name == "freestream")
+RENAMED = {("freestream", "temperature"): "freestream.temperature_K, in kelvin (Rankine / 1.8)",
+           ("material_properties", "sutherland_temperature"):
+               "material_properties.sutherland_temperature_K, in kelvin (Rankine / 1.8; air: 110.4)"}
+
+
+def _flow(case_doc: dict) -> tuple[FlowConditions, Freestream, list[str]]:
+    given = {name: _section(case_doc, CASE_FILE, name, required=name == "freestream", renamed=RENAMED)
              for name in ("freestream", "material_properties", "turbulence")}
     freestream, material, turbulence = (_values(given[name], CASE_FILE, name) for name in given)
-    inviscid = freestream["reynolds"] is None
+    try:
+        state, warnings = resolve_freestream(freestream, material, material["specific_heat_ratio"])
+    except ValueError as error:
+        raise CaseError(str(error)) from None
+    inviscid = state.reynolds is None
 
     sutherland_ratio = None
     if inviscid:
-        for key in ("dynamic_viscosity", "prandtl_number", "sutherland_temperature"):
+        for key in ("dynamic_viscosity", "prandtl_number", "sutherland_temperature_K"):
             if key in given["material_properties"]:
                 raise CaseError(f"'material_properties.{key}' given for an inviscid case "
-                                f"(freestream.reynolds is null)")
+                                f"(no freestream.reynolds, altitude_m or pressure_Pa)")
     else:
         if material["dynamic_viscosity"] == "sutherland":
-            if freestream["temperature"] is None or material["sutherland_temperature"] is None:
-                raise CaseError("Sutherland's law needs 'freestream.temperature' and "
-                                "'material_properties.sutherland_temperature', in one absolute unit")
-            sutherland_ratio = material["sutherland_temperature"] / freestream["temperature"]
-        elif material["sutherland_temperature"] is not None:
-            raise CaseError("'material_properties.sutherland_temperature' given with a constant viscosity")
+            sutherland_ratio = material["sutherland_temperature_K"] / state.temperature_K
+        elif "sutherland_temperature_K" in given["material_properties"]:
+            raise CaseError("'material_properties.sutherland_temperature_K' given with a constant viscosity")
         if material["prandtl_number"] != constants.PRANDTL_LAMINAR:
             raise CaseError(f"'material_properties.prandtl_number' = {material['prandtl_number']} is not "
                             f"implemented; only {constants.PRANDTL_LAMINAR}")
 
     model = turbulence["model"]
     if model != "none" and inviscid:
-        raise CaseError("'turbulence.model' needs a viscous case (freestream.reynolds)")
+        raise CaseError("'turbulence.model' needs a viscous case (freestream.reynolds, altitude_m or pressure_Pa)")
     if model == "none" and "freestream_nu_tilde_ratio" in given["turbulence"]:
         raise CaseError("'turbulence.freestream_nu_tilde_ratio' given without a model")
 
-    return FlowConditions(
+    flow = FlowConditions(
         mach=freestream["mach"],
         alpha_deg=freestream["alpha_deg"],
-        reynolds=freestream["reynolds"],
+        reynolds=state.reynolds,
         gamma=material["specific_heat_ratio"],
         sutherland_ratio=sutherland_ratio,
         turbulence=None if model == "none" else model,
         nu_tilde_ratio=turbulence["freestream_nu_tilde_ratio"],
         sweep_deg=freestream["sweep_deg"],
     )
+    return flow, state, warnings
 
 
 def default_conditions(flow: FlowConditions) -> dict[str, str]:
@@ -277,7 +294,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
     _top_level(numerical_doc, NUMERICAL_FILE)
     general = _values(_section(case_doc, CASE_FILE, "general", required=True), CASE_FILE, "general")
     spec = _grid_spec(case_doc)
-    flow = _flow(case_doc)
+    flow, freestream, warnings = _flow(case_doc)
     if "section" in case_doc["domain"] and not flow.swept:
         raise CaseError("'domain.section' applies to a swept case only ('freestream.sweep_deg')")
     conditions, far_field = _boundaries(case_doc, flow)
@@ -294,6 +311,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         max_iters=convergence["max_iters"],
         tol=convergence["tol"],
         forces_tol=convergence["forces_tol"],
+        settle_orders=convergence["settle_orders"],
         solver=stepping["solver"],
         far_field=far_field,
     )
@@ -320,6 +338,8 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         directory=directory,
         sequencing=convergence["grid_sequencing"],
         raw={"case": case_doc, "numerical": numerical_doc},
+        freestream=freestream,
+        warnings=tuple(warnings),
     )
 
 

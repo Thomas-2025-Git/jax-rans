@@ -191,3 +191,53 @@ def _quality_3d(mesh: Mesh) -> Quality:
     return Quality(sum(int(np.prod(b.shape)) for b in mesh), min(float(np.asarray(b.volume).min()) for b in mesh),
                    float(min(angles)), float(max(growth)), float(max(aspect)),
                    (float(heights.min()), float(heights.max())), float(max(wall_angles)), far)
+
+
+def _growth(widths: list[np.ndarray]) -> np.ndarray:
+    """Per cell, the largest size ratio to a neighbour along the index of each width."""
+    out = np.ones(widths[0].shape)
+    for axis, w in enumerate(widths):
+        if w.shape[axis] < 2:
+            continue
+        lo = np.take(w, range(w.shape[axis] - 1), axis)
+        hi = np.take(w, range(1, w.shape[axis]), axis)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            ratio = np.maximum(lo / hi, hi / lo)
+        ratio = np.where(np.isfinite(ratio), ratio, 1.0)
+        pad = [(0, 0)] * w.ndim
+        pad[axis] = (1, 0)
+        before = np.pad(ratio, pad, constant_values=1.0)
+        pad[axis] = (0, 1)
+        after = np.pad(ratio, pad, constant_values=1.0)
+        out = np.maximum(out, np.maximum(before, after))
+    return out
+
+
+def cell_quality(mesh: Mesh) -> list[dict[str, np.ndarray]]:
+    """Per block, per cell: ``Volume`` (area in 2D; not positive: folded),
+    ``MinAngle`` between the cell's index directions (degrees; 90 is
+    orthogonal), ``AspectRatio`` (longest over shortest width) and
+    ``Growth`` (largest size ratio to a neighbour in the same block)."""
+    mesh = as_mesh(mesh)
+    out = []
+    for block in mesh:
+        if block.dim == 3:
+            nodes = np.asarray(block.nodes)
+            edges = _mean_edges(nodes)
+            widths = [np.linalg.norm(e, axis=0) for e in edges]
+            angle = np.full(widths[0].shape, 90.0)
+            for a, b in ((0, 1), (0, 2), (1, 2)):
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    cos = np.abs(np.sum(edges[a] * edges[b], axis=0)) / (widths[a] * widths[b])
+                angle = np.minimum(angle, np.degrees(np.arccos(np.clip(np.nan_to_num(cos), 0.0, 1.0))))
+            volume = np.asarray(block.volume)
+        else:
+            x, y = np.asarray(block.x_node), np.asarray(block.y_node)
+            widths = list(cell_widths(x, y))
+            angle = _cell_angles(x, y)
+            volume = np.asarray(block.area)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            aspect = np.max(widths, axis=0) / np.min(widths, axis=0)
+        out.append({"Volume": volume, "MinAngle": angle, "AspectRatio": np.nan_to_num(aspect, posinf=0.0),
+                    "Growth": _growth(widths)})
+    return out

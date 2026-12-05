@@ -19,12 +19,14 @@ import numpy as np
 from jax import Array, lax
 
 from ..numerics.slabs import SPACE_AXIS
+from .monitors import Monitors, residual_of
 
 BATCH_AXIS = "case"
 
 
 class StepFunction(Protocol):
-    """``state -> (state, residual norm)``, pure and jittable; the norm is ``(n_cases,)`` for a batch."""
+    """``state -> (state, residual norm)`` or ``(state, Monitors)``, pure and
+    jittable; the norm is ``(n_cases,)`` for a batch."""
 
     def __call__(self, state: Any) -> tuple[Any, Array]: ...
 
@@ -50,11 +52,14 @@ class ConvergenceHistory:
     seconds: float = float("nan")
     first_block_seconds: float = float("nan")
     case_reasons: tuple[str, ...] = ()
+    monitors: Monitors | None = None
+    """Per iteration (leading axis), when the step reports ``Monitors``."""
 
     def case(self, k: int) -> "ConvergenceHistory":
         """Case ``k`` of a batch, as a single run's history."""
+        monitors = None if self.monitors is None else Monitors(*(m[:, k] for m in self.monitors))
         return ConvergenceHistory(self.residual[:, k], self.case_reasons[k], self.n_iters,
-                                  self.seconds, self.first_block_seconds)
+                                  self.seconds, self.first_block_seconds, monitors=monitors)
 
     @property
     def converged(self) -> bool:
@@ -136,8 +141,8 @@ def run_to_steady(
 
     The peak, not the first value: a uniform-freestream start has a near-zero
     first residual (free-stream preservation), a degenerate reference.
-    ``on_block(block, state, residuals)`` runs between blocks (the only place
-    for I/O); returning true stops every running case as ``SETTLED`` (the
+    ``on_block(block, state, out)`` runs between blocks (the only place
+    for I/O), ``out`` the block's residuals or ``Monitors``; returning true stops every running case as ``SETTLED`` (the
     caller's own test, e.g. on forces). A block in which a case's residual
     does not change at all stops that case as ``STALLED``: no step was
     taken. ``finite_check(state)`` is an optional device-side health test.
@@ -155,16 +160,22 @@ def run_to_steady(
     n_blocks = max(1, -(-max_iters // block_iters))  # ceiling division
 
     blocks: list[np.ndarray] = []
+    reports: list[Monitors] = []
     peak = reasons = None
     started = time.perf_counter()
     first_block = float("nan")
     for b in range(n_blocks):
-        state, block_residual = block(state)
-        block_residual = np.asarray(block_residual)
+        state, out = block(state)
+        if isinstance(out, Monitors):
+            out = Monitors(*(np.asarray(m) for m in out))
+            reports.append(out)
+        else:
+            out = np.asarray(out)
+        block_residual = residual_of(out)
         if b == 0:
             first_block = time.perf_counter() - started
         blocks.append(block_residual)
-        stop = on_block(b, state, block_residual) if on_block is not None else False
+        stop = on_block(b, state, out) if on_block is not None else False
 
         columns = block_residual.reshape(block_residual.shape[0], -1)   # (block, n_cases)
         if peak is None:
@@ -198,4 +209,5 @@ def run_to_steady(
         seconds=time.perf_counter() - started,
         first_block_seconds=first_block,
         case_reasons=tuple(reasons) if residual.ndim > 1 else (),
+        monitors=Monitors(*(np.concatenate(m) for m in zip(*reports))) if reports else None,
     )

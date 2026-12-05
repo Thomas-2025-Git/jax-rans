@@ -25,12 +25,12 @@
         "mach": 0.84,
         "alpha_deg": 3.06,
         "reynolds": 14600000.0,
-        "temperature": 540.0,
+        "temperature_K": 300.0,
         "notes": "In 3D the incidence is in the x-z plane: x chordwise, y along the span, z up."
     },
     "material_properties": {
         "dynamic_viscosity": "sutherland",
-        "sutherland_temperature": 198.6
+        "sutherland_temperature_K": 110.33333333
     },
     "turbulence": {
         "model": "sa_noft2"

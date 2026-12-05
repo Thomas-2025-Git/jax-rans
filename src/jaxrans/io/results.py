@@ -1,0 +1,137 @@
+"""A result directory: what a run writes, and reading it back.
+
+    volume.cgns    grid, boundary patches and cell fields (post/fields.py), every block
+    surface.dat    wall distributions, one Tecplot zone per body
+    history.csv    one row per iteration (io/monitor.py)
+    summary.json   forces, convergence, timing, the case as run, provenance
+    log.txt        the console lines (written by the command line)
+
+A sweep writes one such directory per point, and ``sweep.csv`` beside them.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .cgns import mesh_families, mesh_zones, write_cgns
+from .output import _jsonable, environment_record, git_revision
+from .tecplot import TecplotZone, read_tecplot, write_tecplot
+
+VOLUME, SURFACE, HISTORY, SUMMARY = "volume.cgns", "surface.dat", "history.csv", "summary.json"
+
+SURFACE_NAMES = {"x": "X", "y": "Y", "z": "Z", "x_streamwise": "X_Streamwise", "cp": "CoefPressure",
+                 "p": "Pressure", "cf": "CoefFriction", "cf_x": "CoefFrictionX", "cf_y": "CoefFrictionY",
+                 "cf_z": "CoefFrictionZ", "tau_w": "WallShear", "y_plus": "YPlus",
+                 "block": "Block", "i": "I", "k": "K"}
+"""Column names of ``surface.dat`` for the keys of ``post.fields.wall_fields``."""
+
+
+def write_volume(path: Path, mesh, fields: list[dict[str, np.ndarray]], flow, title: str) -> Path:
+    reference = {"Mach": flow.mach, "AngleOfAttack": flow.alpha_deg, "SpecificHeatRatio": flow.gamma}
+    if not flow.inviscid:
+        reference["Reynolds"] = flow.reynolds
+    if getattr(flow, "swept", False):
+        reference["SweepAngle"] = flow.sweep_deg
+    dim = np.asarray(mesh[0].nodes).shape[0]
+    return write_cgns(path, mesh_zones(mesh, fields), cell_dim=dim, physical_dim=dim,
+                      families=mesh_families(mesh), reference=reference, description=title)
+
+
+def write_surface(path: Path, wall: dict[str, np.ndarray], faces, title: str) -> Path:
+    """2D: an ordered zone per body, one point per wall face (its midpoint).
+    3D: a quadrilateral zone per body, the face corners as nodes."""
+    body = np.asarray(faces.body)
+    zones = []
+    for b in np.unique(body):
+        pick = body == b
+        if hasattr(faces, "corners"):
+            corners = np.asarray(faces.corners)[pick]                      # (n, 4, 3)
+            data = {c: corners[:, :, k].ravel() for k, c in enumerate("XYZ")}
+            data.update({SURFACE_NAMES[k]: np.asarray(v)[pick] for k, v in wall.items()
+                         if k in SURFACE_NAMES and k not in ("x", "y", "z")})
+            quads = np.arange(4 * pick.sum()).reshape(-1, 4)
+            zones.append(TecplotZone(f"body {int(b)}", data, quads, nodal=("X", "Y", "Z")))
+        else:
+            data = {SURFACE_NAMES[k]: np.asarray(v)[pick] for k, v in wall.items() if k in SURFACE_NAMES}
+            zones.append(TecplotZone(f"body {int(b)}", data))
+    return write_tecplot(path, title, zones)
+
+
+def write_summary(path: Path, record: dict[str, Any]) -> Path:
+    payload = {**record, "provenance": {"git": git_revision(), "environment": environment_record()}}
+    path.write_text(json.dumps(_jsonable(payload), indent=2, sort_keys=False, default=float))
+    return path
+
+
+@dataclass(frozen=True)
+class SavedResult:
+    """A result directory read back: ``summary`` (dict), ``history`` (column
+    name -> array), ``surface`` (one dict per body zone) and the path of
+    ``volume.cgns`` (read with ``read_volume``)."""
+
+    directory: Path
+    summary: dict
+    history: dict[str, np.ndarray]
+    surface: list[dict[str, np.ndarray]]
+
+    @property
+    def volume(self) -> Path:
+        return self.directory / VOLUME
+
+
+def read_history(path: str | Path) -> dict[str, np.ndarray]:
+    data = np.genfromtxt(path, delimiter=",", names=True, ndmin=1)
+    return {name: np.asarray(data[name]) for name in data.dtype.names}
+
+
+def read_surface(path: str | Path) -> dict[str, np.ndarray]:
+    """``surface.dat`` as one table, a row per wall face, bodies one after the
+    other with a ``Body`` column; 3D faces at the mean of their corners."""
+    tables = []
+    for body, (_, zone) in enumerate(read_tecplot(path)):
+        n = min(len(v) for v in zone.values())
+        table = {}
+        for name, values in zone.items():
+            values = np.asarray(values).ravel()
+            table[name] = values.reshape(n, -1).mean(axis=1) if len(values) != n else values
+        table["Body"] = np.full(n, float(body))
+        tables.append(table)
+    return {name: np.concatenate([t[name] for t in tables]) for name in tables[0]}
+
+
+def load_result(directory: str | Path) -> SavedResult:
+    directory = Path(directory)
+    return SavedResult(directory, json.loads((directory / SUMMARY).read_text()),
+                       read_history(directory / HISTORY),
+                       [data for _, data in read_tecplot(directory / SURFACE)])
+
+
+def read_volume(path: str | Path) -> list[dict[str, np.ndarray]]:
+    """Per zone of a ``volume.cgns``: ``nodes`` ``(dim, *node shape)`` and its cell fields by name."""
+    import h5py
+
+    out = []
+    with h5py.File(path, "r") as f:
+        base = f["Base"]
+        for name in base:
+            zone = base[name]
+            if zone.attrs.get("label", b"").strip(b"\0") != b"Zone_t":
+                continue
+            coords = zone["GridCoordinates"]
+            nodes = np.stack([coords[f"Coordinate{c}"][" data"][()].T for c in "XYZ" if f"Coordinate{c}" in coords])
+            fields = {}
+            if "FlowSolution" in zone:
+                for k in zone["FlowSolution"]:
+                    if k != "GridLocation":
+                        fields[k] = zone["FlowSolution"][k][" data"][()].T
+            out.append({"name": name, "nodes": nodes, **fields})
+    return out
+
+
+def config_record(case) -> dict[str, Any]:
+    return {"flow": asdict(case.flow), "numerics": asdict(case.numerics), "implicit": asdict(case.implicit)}

@@ -1,8 +1,6 @@
 """A sweep: one case at many operating points (incidence, Mach), continued.
 
-    python -m jaxrans.sweep CASE_DIR --alpha START STOP STEP [--mach M ...]
-                            [--split N] [--cold] [--devices N]
-                            [--set file.section.key=value ...] [--out DIR] [--quiet]
+    jaxrans sweep CASE_DIR --alpha START STOP STEP [--mach M ...] [--split N] [--cold]
 
 The points are arranged in **chains**. Along a chain each point starts from
 the previous point's solution (continuation), the solver control (CFL,
@@ -30,36 +28,36 @@ with the force-settling stop (``convergence.forces_tol``) a slow drift can
 pass for settled, so check such points against a tighter ``forces_tol`` or a
 ``--cold`` run where it matters.
 
-Output: ``<out>/sweep.dat`` (alpha, Mach, CL, CD, CD friction, CM, orders,
-iterations, CL spread, settled, continued), ``<out>/sweep_metadata.json``
-(case, points, chains, timing, provenance), and one ordinary result
-directory per point, ``<out>/M0.7300_a+2.50/``.
+Output: ``<out>/sweep.csv`` (a row per point: alpha, Mach, CL, CD, CD
+friction, CM, orders, iterations, CL spread, exit, continued),
+``<out>/sweep.json`` (case, chains, timing, provenance), and one result
+directory per point, ``<out>/M0.7300_a+2.50/`` (``io/results.py``).
 """
 
 from __future__ import annotations
 
-import argparse
 import dataclasses
 import json
-import sys
 import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Sequence, TextIO
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .case import Case, CaseError, load_case
+from .case import Case
 from .core.state import freestream_primitive
 from .io.output import environment_record, git_revision
 from .mesh.atlas import Atlas
 from .numerics.residual import make_residual, swept_atlas
-from .post.forces import force_coefficients, integrate_forces
-from .simulation import SETTLED_CL_SPREAD, Result, Timing, cl_spread, make_stepper, warm_start
+from .io.monitor import RunLog
+from .post.forces import integrate_forces
+from .simulation import SETTLED_CL_SPREAD, Result, Timing, make_stepper, settled, warm_start
 from .solvers.driver import BATCH_AXIS, ConvergenceHistory, ExitReason, _mesh, make_block
+from .solvers.monitors import Monitors
 
 SUCCESS = (ExitReason.CONVERGED, ExitReason.SETTLED)
 
@@ -129,30 +127,33 @@ class Sweep:
     continued: tuple[bool, ...]
     timing: SweepTiming
 
-    def table(self) -> np.ndarray:
-        """Rows ``alpha, Mach, CL, CD, CD friction, CM, orders, iterations, CL spread, settled, continued``."""
-        return np.array([[p.alpha, p.mach, r.forces.cl, r.forces.cd, r.forces.cd_friction, r.forces.cm,
-                          r.history.orders_dropped, r.history.n_iters, r.cl_spread,
-                          float(r.history.reason in SUCCESS), float(c)]
-                         for p, r, c in zip(self.points, self.results, self.continued)]).reshape(-1, 11)
+    COLUMNS = ("Point", "Alpha", "Mach", "CL", "CD", "CD_Friction", "CM", "Orders", "Iterations",
+               "CL_Spread", "Exit", "Continued")
+
+    def rows(self) -> list[tuple]:
+        """One row per point, in the order of ``COLUMNS``."""
+        return [(p.name, p.alpha, p.mach, r.forces.cl, r.forces.cd, r.forces.cd_friction, r.forces.cm,
+                 r.history.orders_dropped, r.history.n_iters, r.cl_spread, r.history.reason, int(c))
+                for p, r, c in zip(self.points, self.results, self.continued)]
 
     def write(self, directory: str | Path) -> Path:
+        """``sweep.csv`` (a row per point), ``sweep.json`` (the case, chains,
+        timing, provenance) and a result directory per point (``io/results.py``)."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        np.savetxt(directory / "sweep.dat", self.table(),
-                   header="alpha Mach CL CD CD_friction CM orders iterations CL_spread settled continued",
-                   fmt="%.10g")
-        (directory / "sweep_metadata.json").write_text(json.dumps({
-            "case": self.case.name, "case_setup": self.case.raw,
-            "chains": [[dataclasses.asdict(p) for p in chain] for chain in self.chains],
-            "points": [{**dataclasses.asdict(p), "exit_reason": r.history.reason,
-                        "iterations": r.history.n_iters, "continued": c}
-                       for p, r, c in zip(self.points, self.results, self.continued)],
+        with open(directory / "sweep.csv", "w") as f:
+            f.write(",".join(self.COLUMNS) + "\n")
+            for row in self.rows():
+                f.write(",".join(v if isinstance(v, str) else f"{v:.10g}" for v in row) + "\n")
+        (directory / "sweep.json").write_text(json.dumps({
+            "case": self.case.name, "case_files": self.case.raw,
+            "chains": [[p.name for p in chain] for chain in self.chains],
+            "points": [dict(zip(self.COLUMNS, row)) for row in self.rows()],
             "timing": self.timing.record(), "settled_cl_spread": SETTLED_CL_SPREAD,
-            "git": git_revision(), "environment": environment_record(),
+            "provenance": {"git": git_revision(), "environment": environment_record()},
         }, indent=2, default=float))
         for point, result, continued in zip(self.points, self.results, self.continued):
-            result.write(directory / point.name, extra={"sweep_continued": continued})
+            result.write(directory / point.name, extra={"sweep": {"point": point.name, "continued": continued}})
         return directory
 
 
@@ -164,6 +165,7 @@ class _Running:
     position: int
     continued: bool
     began: float
+    log: RunLog
     residuals: list = dataclasses.field(default_factory=list)
     coefficients: list = dataclasses.field(default_factory=list)
     first_block: float = float("nan")
@@ -171,12 +173,12 @@ class _Running:
 
 def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None = None, *,
               continuation: bool = True, slots: int | None = None, devices: int | None = None,
-              progress: Callable[[Point, int, float], None] | None = None) -> Sweep:
+              console: TextIO | None = None) -> Sweep:
     """``case`` at every point of ``chains``, each chain continued point to
     point (``continuation=False``: every point from the freestream), on at
     most ``slots`` batched slots (default: one per chain) split over
-    ``devices`` (default all). ``progress(point, iteration, CL)`` per block
-    and running point."""
+    ``devices`` (default all). ``console``: a line per block and running
+    point, as a single run prints them (``io/monitor.py``), the point first."""
     chains = tuple(tuple(chain) for chain in chains if len(chain))
     if not chains:
         raise ValueError("a sweep needs at least one point")
@@ -191,6 +193,8 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     block_iters = case.block_iters
     max_blocks = max(1, -(-numerics.max_iters // block_iters))
     distance = make_residual(grid, flow, numerics).distance
+    lifted = swept_atlas(grid, flow)
+    n_var = components + 2 + (flow.turbulence is not None)
     reference = case.grid_spec.force_reference()
 
     def parameters(point: Point) -> tuple[np.ndarray, float]:
@@ -198,7 +202,8 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
         return np.asarray(freestream_primitive(sub, components)), (sub.mu_inf if viscous else 0.0)
 
     def stepper(q, mu):
-        return make_stepper(case, grid, freestream=q, distance=distance, mu_inf=mu if viscous else None)
+        return make_stepper(case, grid, freestream=q, distance=distance, mu_inf=mu if viscous else None,
+                            monitors=True)
 
     def masked(carry):
         states, q, mu, active = carry
@@ -209,11 +214,6 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     block = make_block(masked, block_iters, use if len(use) > 1 else None)
     initialize = jax.jit(jax.vmap(lambda q, mu: stepper(q, mu)[1]))
 
-    def coefficients(U, q, mu):
-        c = force_coefficients(U, grid, flow, reference, freestream=q, mu_inf=mu if viscous else None)
-        return jnp.stack([c["cl"], c["cd"], c["cm"]])
-
-    monitor = jax.jit(jax.vmap(coefficients))
     put = (lambda tree: tree) if len(use) < 2 else (
         lambda tree: jax.device_put(tree, jax.sharding.NamedSharding(_mesh(use), jax.sharding.PartitionSpec(BATCH_AXIS))))
 
@@ -241,8 +241,11 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
                 running[s] = None
                 continue
             continued = continuation and position > 0 and previous_ok.get(s, False)
-            q_host[s], mu_host[s] = parameters(chains[chain][position])
-            running[s] = _Running(chain, position, continued, time.perf_counter())
+            point = chains[chain][position]
+            q_host[s], mu_host[s] = parameters(point)
+            log = RunLog(console=console, label=point.name)
+            log.start(lifted, n_var, components)
+            running[s] = _Running(chain, position, continued, time.perf_counter(), log)
             if continued:
                 warm[s] = True
         active_slots = [s for s in range(n_slots) if running[s] is not None]
@@ -267,12 +270,13 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     while any(r is not None for r in running):
         active = np.array([r is not None for r in running])
         q, mu = jnp.asarray(q_host, numerics.dtype), jnp.asarray(mu_host, numerics.dtype)
-        carry, residuals = block(put((states, q, mu, jnp.asarray(active))))
+        carry, out = block(put((states, q, mu, jnp.asarray(active))))
         states = carry[0]
-        residuals = np.asarray(residuals).reshape(block_iters, n_slots)
+        out = Monitors(*(np.asarray(m) for m in out))
+        residuals = out.residual.reshape(block_iters, n_slots)
         if np.isnan(first_block):
             first_block = time.perf_counter() - started
-        forces = np.asarray(monitor(states.U, q, mu))
+        forces = np.stack([out.cl[-1], out.cd[-1], out.cm[-1]], axis=1).reshape(n_slots, 3)
         finite = np.asarray(jnp.all(jnp.isfinite(states.U), axis=tuple(range(1, states.U.ndim))))
         finished, outcome = [], {}
         for s in np.flatnonzero(active):
@@ -283,17 +287,15 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
             r.coefficients.append(forces[s])
             if np.isnan(r.first_block):
                 r.first_block = time.perf_counter() - r.began
-            if progress is not None:
-                progress(point, len(r.residuals) * block_iters, float(forces[s, 0]))
             history = np.concatenate(r.residuals)
             peak = np.max(np.where(np.isfinite(history), history, 0.0))
+            r.log((len(r.residuals) - 1) * block_iters, Monitors(*(m[:, s] for m in out)), float(peak))
             coefficients_so_far = np.asarray(r.coefficients)
-            settled = numerics.forces_tol is not None and all(
-                cl_spread(h) < numerics.forces_tol for h in coefficients_so_far.T)
+            forces_settled = settled(numerics, coefficients_so_far.T, float(peak), float(column[-1]))
             reason = (ExitReason.NON_FINITE if not (np.all(np.isfinite(column)) and finite[s])
                       else ExitReason.CONVERGED if peak > 0 and column[-1] <= numerics.tol * peak
                       else ExitReason.STALLED if len(column) > 1 and np.all(column == column[0])
-                      else ExitReason.SETTLED if settled
+                      else ExitReason.SETTLED if forces_settled
                       else ExitReason.MAX_ITERS if len(r.residuals) >= max_blocks else None)
             if reason is None:
                 continue
@@ -303,7 +305,8 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
             U = states.U[s]
             result = Result(sub, grid, U, integrate_forces(U, grid, sub.flow, reference), h,
                             coefficients_so_far[:, 0],
-                            Timing.of(h, block_iters, grid.cells, cases=n_slots, devices=len(use)))
+                            Timing.of(h, block_iters, grid.cells, cases=n_slots, devices=len(use)),
+                            table=r.log.table())
             done[(r.chain, r.position)] = (result, r.continued)
             finished.append(s)
             outcome[s] = reason in SUCCESS
@@ -325,59 +328,3 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
                          sum(r.history.n_iters for r in results), widest, len(use))
     return Sweep(case, chains, tuple(chains[c][p] for c, p in order), results,
                  tuple(done[key][1] for key in order), timing)
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m jaxrans.sweep", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("case", type=Path, help="case directory (case.json + numerical.json)")
-    parser.add_argument("--alpha", type=float, nargs=3, metavar=("START", "STOP", "STEP"),
-                        help="angles START..STOP (included) by STEP, degrees, in that order "
-                             "(a negative STEP sweeps down); default: the case's")
-    parser.add_argument("--mach", type=float, nargs="+", help="Mach numbers, in order; default: the case's")
-    parser.add_argument("--split", type=int, default=1, help="cut every chain into this many (default 1)")
-    parser.add_argument("--cold", action="store_true", help="every point from the freestream")
-    parser.add_argument("--devices", type=int, help="devices to split the slots over (default: all)")
-    parser.add_argument("--set", dest="overrides", action="append", default=[],
-                        metavar="FILE.SECTION.KEY=VALUE", help="override one key; repeatable")
-    parser.add_argument("--out", type=Path, help="output directory (default: <save_path>/<case_name>_sweep)")
-    parser.add_argument("--quiet", action="store_true")
-    args = parser.parse_args(argv)
-    sys.stdout.reconfigure(line_buffering=True)
-    try:
-        case = load_case(args.case, tuple(args.overrides))
-    except (CaseError, FileNotFoundError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
-    if args.alpha is None:
-        alphas = [case.flow.alpha_deg]
-    else:
-        start, stop, step = args.alpha
-        if step == 0 or (stop - start) * step < 0:
-            parser.error("--alpha needs a nonzero STEP pointing from START to STOP")
-        alphas = list(np.round(start + step * np.arange(int(np.floor((stop - start) / step + 1e-9)) + 1), 10))
-    machs = args.mach or [case.flow.mach]
-    try:
-        chains = chains_of(alphas, machs, args.split)
-    except ValueError as error:
-        parser.error(str(error))
-    print(f"{case.name}: {sum(map(len, chains))} points in {len(chains)} chain(s), "
-          f"{'cold' if args.cold else 'continued'}, on {[str(d) for d in jax.devices()]}")
-
-    def progress(point, iteration, cl):
-        print(f"{point.name}  {iteration:7d}  CL {cl:+.5f}")
-
-    sweep = run_sweep(case, chains, continuation=not args.cold, devices=args.devices,
-                      progress=None if args.quiet else progress)
-    out = sweep.write(args.out or case.output / f"{case.name}_sweep")
-    print("   alpha    Mach        CL          CD   orders  iters  CL spread  exit")
-    for point, result in zip(sweep.points, sweep.results):
-        print(f"{point.alpha:+8.2f}  {point.mach:.4f}  {result.forces.cl:+.6f}  {result.forces.cd:+.7f}  "
-              f"{result.history.orders_dropped:6.2f}  {result.history.n_iters:5d}  {result.cl_spread:9.1e}  "
-              f"{result.history.reason}")
-    print(f"{sweep.timing.summary()}\nwritten to {out}")
-    return int(not all(r.history.reason in SUCCESS for r in sweep.results))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
