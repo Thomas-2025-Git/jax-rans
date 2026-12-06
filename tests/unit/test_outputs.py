@@ -48,6 +48,25 @@ def test_cell_fields_are_stored_per_cell_in_index_order(tmp_path) -> None:
     np.testing.assert_array_equal(zone["nodes"][0], x)
 
 
+def test_the_tecplot_volume_has_a_zone_per_block_and_per_patch(mesh, tmp_path) -> None:
+    """``volume.dat``: blocks with their nodes and cell values, then every
+    patch as a line holding the values of the cells along it."""
+    from jaxrans.io.cgns import patch_ranges
+    from jaxrans.io.results import write_volume_tecplot
+
+    fields = cell_quality(mesh)
+    zones = read_tecplot(write_volume_tecplot(tmp_path / "v.dat", mesh, fields, "test"))
+    patches = [(k, p) for k, block in enumerate(mesh) for p in patch_ranges(block)]
+    assert len(zones) == len(mesh) + len(patches)
+    for (title, data), block, q in zip(zones, mesh, fields):
+        np.testing.assert_allclose(np.stack([data["X"], data["Y"]]), np.asarray(block.nodes), rtol=1e-10)
+        np.testing.assert_allclose(data["Volume"], q["Volume"], rtol=1e-10)
+    for (title, data), (k, (patch, _, begin, end)) in zip(zones[len(mesh):], patches):
+        assert title == f"Block{k + 1} {patch}"
+        n = max(e - b for b, e in zip(begin, end))
+        assert data["X"].shape == (n + 1,) and data["Volume"].shape == (n,)
+
+
 def test_grid_quality_flags_the_blunt_grids_growth(mesh) -> None:
     quality = cell_quality(mesh)
     assert [q["Volume"].shape for q in quality] == [(b.ni, b.nj) for b in mesh]

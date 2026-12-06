@@ -26,6 +26,7 @@ jaxrans sweep CASE [options]     # solve many angles and Mach numbers
 |---|---|---|---|
 | `--set` | `FILE.SECTION.KEY=VALUE` | none | Changes one key of the case files for this run only; the files on disk are untouched, the changed values are saved in `summary.json`. `FILE` is `case` or `numerical`. `VALUE` is read as JSON (`12`, `1e-6`, `null`, `[0.25, 0]`, `true`), else as text (`van_albada`). Repeat it to change several keys. Example: `--set case.freestream.alpha_deg=12 --set numerical.convergence.max_iters=8000` |
 | `--out` | a directory | `<case>/results/<case_name>` (`<case_name>_sweep` for a sweep) | Where the results go; created if missing. Files already there are overwritten. The default root is the case's `general.save_path` |
+| `--tecplot` | | off | Also writes the volume as a native Tecplot file: `volume.dat` next to `volume.cgns` (`grid.dat` for `mesh`; every point of a sweep). An ASCII file several times larger than the CGNS one; ask for it when you plot in Tecplot (see [Outputs](outputs.md#opening-the-files)) |
 | `-h`, `--help` | | | Prints the options and stops |
 
 ### `jaxrans mesh`

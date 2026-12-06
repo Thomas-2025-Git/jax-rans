@@ -2,6 +2,7 @@
 
     volume.cgns    grid, boundary patches and cell fields (post/fields.py), every block
     surface.dat    wall distributions, one Tecplot zone per body
+    volume.dat     optional (``tecplot=True``): volume.cgns as a Tecplot ASCII file
     history.csv    one row per iteration (io/monitor.py)
     summary.json   forces, convergence, timing, the case as run, provenance
     log.txt        the console lines (written by the command line)
@@ -18,11 +19,12 @@ from typing import Any
 
 import numpy as np
 
-from .cgns import mesh_families, mesh_zones, write_cgns
+from .cgns import mesh_families, mesh_zones, patch_ranges, write_cgns
 from .output import _jsonable, environment_record, git_revision
 from .tecplot import TecplotZone, read_tecplot, write_tecplot
 
 VOLUME, SURFACE, HISTORY, SUMMARY = "volume.cgns", "surface.dat", "history.csv", "summary.json"
+VOLUME_TECPLOT = "volume.dat"
 
 SURFACE_NAMES = {"x": "X", "y": "Y", "z": "Z", "x_streamwise": "X_Streamwise", "cp": "CoefPressure",
                  "p": "Pressure", "cf": "CoefFriction", "cf_x": "CoefFrictionX", "cf_y": "CoefFrictionY",
@@ -40,6 +42,29 @@ def write_volume(path: Path, mesh, fields: list[dict[str, np.ndarray]], flow, ti
     dim = np.asarray(mesh[0].nodes).shape[0]
     return write_cgns(path, mesh_zones(mesh, fields), cell_dim=dim, physical_dim=dim,
                       families=mesh_families(mesh), reference=reference, description=title)
+
+
+def write_volume_tecplot(path: Path, mesh, fields: list[dict[str, np.ndarray]], title: str) -> Path:
+    """The grid and cell ``fields`` as a Tecplot ASCII file: an ordered zone
+    per block (nodes ``X``, ``Y`` [, ``Z``], fields cell-centred), then a zone
+    per boundary patch of every block (a line in 2D, a surface in 3D)
+    carrying the values of the cells along it."""
+    axes = "XYZ"[:np.asarray(mesh[0].nodes).shape[0]]
+    zones = []
+    for k, (block, cell_fields) in enumerate(zip(mesh, fields)):
+        nodes = np.asarray(block.nodes)
+        zones.append(TecplotZone(f"Block{k + 1}", {**dict(zip(axes, nodes)), **cell_fields}, nodal=tuple(axes)))
+    for k, (block, cell_fields) in enumerate(zip(mesh, fields)):
+        nodes = np.asarray(block.nodes)
+        for patch, _, begin, end in patch_ranges(block):
+            flat = next(a for a, (b, e) in enumerate(zip(begin, end)) if b == e)
+            at = tuple(slice(b - 1, e) for b, e in zip(begin, end))
+            cells = tuple((0 if b == 1 else b - 2) if a == flat else slice(b - 1, e - 1)
+                          for a, (b, e) in enumerate(zip(begin, end)))
+            data = {c: np.squeeze(x[at], axis=flat) for c, x in zip(axes, nodes)}
+            data.update({name: np.asarray(v)[cells] for name, v in cell_fields.items()})
+            zones.append(TecplotZone(f"Block{k + 1} {patch}", data, nodal=tuple(axes)))
+    return write_tecplot(path, title, zones)
 
 
 def write_surface(path: Path, wall: dict[str, np.ndarray], faces, title: str) -> Path:

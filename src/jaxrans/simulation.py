@@ -29,7 +29,8 @@ from .numerics.slabs import SlabAtlas
 from .case import Case
 from .post.forces import Forces, force_coefficients, integrate_forces, surface
 from .io.monitor import RunLog, write_history_csv
-from .io.results import HISTORY, SUMMARY, SURFACE, VOLUME, config_record, write_summary, write_surface, write_volume
+from .io.results import (HISTORY, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, config_record, write_summary,
+                         write_surface, write_volume, write_volume_tecplot)
 from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit
 from .solvers.driver import ConvergenceHistory, ExitReason, run_to_steady
@@ -133,18 +134,23 @@ class Result:
         """Wall distributions per face: ``x``, ``y``, ``body``, ``cp`` [, ``cf``]."""
         return surface(self.U, self.grid, self.case.flow)
 
-    def write(self, directory: str | Path | None = None, extra: dict | None = None) -> Path:
+    def write(self, directory: str | Path | None = None, extra: dict | None = None,
+              tecplot: bool = False) -> Path:
         """Write ``volume.cgns``, ``surface.dat``, ``history.csv`` and
         ``summary.json`` (``io/results.py``) to ``directory`` (default:
-        ``<case output>/<case name>``); ``extra`` joins the summary. Returns the directory."""
+        ``<case output>/<case name>``); ``extra`` joins the summary;
+        ``tecplot`` also writes the volume as ``volume.dat`` (Tecplot ASCII).
+        Returns the directory."""
         directory = Path(directory) if directory is not None else self.case.output / self.case.name
         directory.mkdir(parents=True, exist_ok=True)
         case, grid = self.case, self.grid
         residual, distance = residual_and_distance(case, grid, self.U)
         title = f"{case.name}: {case.description}" if case.description else case.name
         mesh = grid.mesh
-        write_volume(directory / VOLUME, mesh, volume_fields(case, grid, self.U, residual, distance),
-                     case.flow, title)
+        fields = volume_fields(case, grid, self.U, residual, distance)
+        write_volume(directory / VOLUME, mesh, fields, case.flow, title)
+        if tecplot:
+            write_volume_tecplot(directory / VOLUME_TECPLOT, mesh, fields, title)
         write_surface(directory / SURFACE, wall_fields(case, grid, self.U, distance), grid.walls.faces, title)
         columns, rows = self.table
         if len(columns):

@@ -15,6 +15,12 @@ Breaking: the output files, the command line and the temperature keys changed.
   `*_fields.npz`, `*_surface.dat`, `*_residual.dat`, `*_lift.dat`,
   `*_metadata.json` and the 3D `.vts` files. `jaxrans.io.results` reads them
   back. h5py is now a dependency.
+- **`--tecplot`** (`run`, `sweep`, `mesh`; off by default) also writes the
+  volume as a native Tecplot ASCII file, `volume.dat` (`grid.dat`): a zone
+  per block with cell-centred fields, and a zone per boundary patch with the
+  values of the cells along it. Tecplot's CGNS loader aborts on the
+  boundaries of 2D CGNS zones with cell values; its own format loads in
+  every plot type. `Result.write` and `Sweep.write` take `tecplot=True`.
 - **One command line**: `jaxrans mesh | run | sweep CASE`. `mesh` replaces
   `--check` and writes `grid.cgns` with per-cell quality fields (volume, cell
   angle, aspect ratio, growth) instead of `grid.png`. The console prints the

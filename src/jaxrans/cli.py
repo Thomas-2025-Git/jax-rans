@@ -63,6 +63,9 @@ def _parser() -> argparse.ArgumentParser:
                        metavar="FILE.SECTION.KEY=VALUE", help="override one key; repeatable")
         p.add_argument("--out", type=Path, help="output directory (default: <save_path>/<case_name>"
                                                 "[_sweep], next to the case)")
+        p.add_argument("--tecplot", action="store_true",
+                       help="also write the volume (grid.cgns for mesh) as a Tecplot ASCII file, "
+                            "volume.dat (grid.dat)")
         return p
 
     common(commands.add_parser("mesh", help="build the grid, report it, write grid.cgns"))
@@ -163,10 +166,15 @@ def _mesh(args, case, grid, out: Path, console) -> int:
         extent = ", ".join(f"{c} {a:.4f} to {b:.4f}" for c, a, b in zip("xyz", lo, hi))
         print(f"body     {body}: {extent}, {int((walls.body == body).sum())} wall faces", file=console)
     dim = np.asarray(grid.mesh[0].nodes).shape[0]
-    path = write_cgns(out / "grid.cgns", mesh_zones(grid.mesh, cell_quality(grid.mesh)), cell_dim=dim,
-                      physical_dim=dim, families=mesh_families(grid.mesh),
-                      description=f"{case.name}: {case.grid_spec.describe(case.directory)}")
+    fields = cell_quality(grid.mesh)
+    title = f"{case.name}: {case.grid_spec.describe(case.directory)}"
+    path = write_cgns(out / "grid.cgns", mesh_zones(grid.mesh, fields), cell_dim=dim,
+                      physical_dim=dim, families=mesh_families(grid.mesh), description=title)
     print(f"written  {path}", file=console)
+    if args.tecplot:
+        from .io.results import write_volume_tecplot
+
+        print(f"written  {write_volume_tecplot(out / 'grid.dat', grid.mesh, fields, title)}", file=console)
     return 0
 
 
@@ -193,7 +201,7 @@ def _run(args, case, grid, out: Path, console) -> int:
         print(f"restart  from {args.restart}", file=console)
     result = run(case, grid, RunLog(out, console=None if args.quiet else console), devices=devices,
                  initial=initial)
-    result.write(out)
+    result.write(out, tecplot=args.tecplot)
     for k, level in enumerate(result.levels):
         print(f"level {len(result.levels) - k}: {level['cells']} cells, {level['exit_reason']} after "
               f"{level['iterations']} iterations, {level['seconds']:.1f} s", file=console)
@@ -235,7 +243,7 @@ def _sweep(args, case, grid, out: Path, console) -> int:
           f"{'cold' if args.cold else 'continued'}, on {[str(d) for d in jax.devices()]}", file=console)
     sweep = run_sweep(case, chains, grid, continuation=not args.cold, devices=args.devices,
                       console=None if args.quiet else console)
-    sweep.write(out)
+    sweep.write(out, tecplot=args.tecplot)
     print(f"{'point':>16} {'CL':>10} {'CD':>10} {'CM':>10} {'orders':>6} {'iters':>6} {'CL spread':>9}  exit",
           file=console)
     for point, result in zip(sweep.points, sweep.results):

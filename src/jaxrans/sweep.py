@@ -136,9 +136,10 @@ class Sweep:
                  r.history.orders_dropped, r.history.n_iters, r.cl_spread, r.history.reason, int(c))
                 for p, r, c in zip(self.points, self.results, self.continued)]
 
-    def write(self, directory: str | Path) -> Path:
+    def write(self, directory: str | Path, tecplot: bool = False) -> Path:
         """``sweep.csv`` (a row per point), ``sweep.json`` (the case, chains,
-        timing, provenance) and a result directory per point (``io/results.py``)."""
+        timing, provenance) and a result directory per point (``io/results.py``;
+        ``tecplot``: with ``volume.dat``)."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         with open(directory / "sweep.csv", "w") as f:
@@ -153,7 +154,8 @@ class Sweep:
             "provenance": {"git": git_revision(), "environment": environment_record()},
         }, indent=2, default=float))
         for point, result, continued in zip(self.points, self.results, self.continued):
-            result.write(directory / point.name, extra={"sweep": {"point": point.name, "continued": continued}})
+            result.write(directory / point.name, extra={"sweep": {"point": point.name, "continued": continued}},
+                         tecplot=tecplot)
         return directory
 
 

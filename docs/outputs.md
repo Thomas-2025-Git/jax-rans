@@ -10,9 +10,11 @@ directory. A sweep writes one such folder per point, plus a table.
 | `history.csv` | CSV | one row per iteration, written while the run goes |
 | `summary.json` | JSON | forces, convergence, timing, grid, the case files as run, provenance |
 | `log.txt` | text | what the console printed |
+| `volume.dat` | Tecplot ASCII | only with `--tecplot`: `volume.cgns` for Tecplot (below) |
 
 `jaxrans mesh CASE` writes `grid.cgns`: the same layout as `volume.cgns`, with
-grid-quality fields instead of flow fields (below). `jaxrans run --restart`
+grid-quality fields instead of flow fields (below), and `grid.dat` with
+`--tecplot`. `jaxrans run --restart`
 reads a result's `volume.cgns` to start from it.
 
 ## Opening the files
@@ -22,9 +24,20 @@ Boundary Patches* to get each patch (wall, far field, ...) as its own block.
 Velocity components appear as one vector. Open `surface.dat` with the Tecplot
 reader.
 
-**Tecplot 360.** Load `volume.cgns` with the CGNS loader and `surface.dat`
-directly. `history.csv` loads with the *General Text* loader, or plot it in
-any spreadsheet.
+**Tecplot 360.** Run with `--tecplot` and load `volume.dat` (or `grid.dat`)
+directly, as a Tecplot file: one zone per block (nodes `X`, `Y` [, `Z`],
+every field per cell), then one zone per boundary patch of every block,
+named `Block1 wall`, `Block2 farfield`, ..., holding the values of the cells
+along it (a line in 2D, a surface in 3D). Keep a 2D result in the *2D
+Cartesian* plot type: in *3D Cartesian* Tecplot draws the third variable as
+the height. In 3D, Tecplot draws each block's outer faces: activate only the
+`wall` zones (*Zone Style*) to see the wing, or cut slices.
+
+`volume.cgns` also loads with Tecplot's CGNS loader, but in 2D only with
+*Load BCs* unticked: Tecplot (2020 R2 at least) aborts with *Invalid
+PointIndex argument* building the boundaries of a 2D zone with cell values.
+Load `surface.dat` directly. `history.csv` loads with the *General Text*
+loader, or plot it in any spreadsheet.
 
 **Python.**
 
