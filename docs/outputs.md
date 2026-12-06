@@ -15,16 +15,6 @@ directory. A sweep writes one such folder per point, plus a table.
 grid-quality fields instead of flow fields (below). `jaxrans run --restart`
 reads a result's `volume.cgns` to start from it.
 
-**2D cases are written one cell thick.** A 2D grid goes into the CGNS files
-as a slab along `z`, from `z = 0` to `z = 1`: one layer of cells holding the
-cell values, each boundary patch a face through it, and the two faces
-`z = 0` and `z = 1` an extra patch, `symmetry_plane`, which carries the 2D
-grid and fields (CFL3D and FUN3D store 2D grids this way). Tecplot cannot
-load the boundaries of a flat 2D zone carrying cell values (it aborts with
-*Invalid PointIndex argument*); it loads the slab's. `read_volume` and
-`--restart` read the slab back as the 2D grid, and a `grid.cgns` can be given
-back as a case's `domain.file`.
-
 ## Opening the files
 
 **ParaView.** Open `volume.cgns` with the CGNS reader. Tick *Load
@@ -32,13 +22,9 @@ Boundary Patches* to get each patch (wall, far field, ...) as its own block.
 Velocity components appear as one vector. Open `surface.dat` with the Tecplot
 reader.
 
-**Tecplot 360.** Load `volume.cgns` with the CGNS loader, *Load BCs* ticked:
-each patch becomes its own zone (Tecplot then hides the volume zone and
-shows the patches). In 2D, switch the plot type to *2D Cartesian* and keep
-one `symmetry_plane` zone per block active (*Zone Style*, or *Plot > Assign
-Zones*; the two faces are the same plane): the grid and fields as a plain 2D
-plot. Load `surface.dat` directly; `history.csv` with the *General Text*
-loader, or plot it in any spreadsheet.
+**Tecplot 360.** Load `volume.cgns` with the CGNS loader and `surface.dat`
+directly. `history.csv` loads with the *General Text* loader, or plot it in
+any spreadsheet.
 
 **Python.**
 

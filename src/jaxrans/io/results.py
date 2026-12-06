@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from .cgns import PLANAR, mesh_families, mesh_zones, write_cgns
+from .cgns import mesh_families, mesh_zones, write_cgns
 from .output import _jsonable, environment_record, git_revision
 from .tecplot import TecplotZone, read_tecplot, write_tecplot
 
@@ -112,15 +112,12 @@ def load_result(directory: str | Path) -> SavedResult:
 
 
 def read_volume(path: str | Path) -> list[dict[str, np.ndarray]]:
-    """Per zone of a ``volume.cgns`` (or ``grid.cgns``): ``nodes`` ``(dim,
-    *node shape)`` and its cell fields by name. A 2D grid, written as a slab
-    (``io/cgns.py``), comes back 2D: its first plane, ``x`` and ``y``."""
+    """Per zone of a ``volume.cgns``: ``nodes`` ``(dim, *node shape)`` and its cell fields by name."""
     import h5py
 
     out = []
     with h5py.File(path, "r") as f:
         base = f["Base"]
-        planar = PLANAR in base
         for name in base:
             zone = base[name]
             if zone.attrs.get("label", b"").strip(b"\0") != b"Zone_t":
@@ -132,9 +129,6 @@ def read_volume(path: str | Path) -> list[dict[str, np.ndarray]]:
                 for k in zone["FlowSolution"]:
                     if k != "GridLocation":
                         fields[k] = zone["FlowSolution"][k][" data"][()].T
-            if planar:
-                nodes = nodes[:2, ..., 0]
-                fields = {k: v[..., 0] for k, v in fields.items()}
             out.append({"name": name, "nodes": nodes, **fields})
     return out
 
