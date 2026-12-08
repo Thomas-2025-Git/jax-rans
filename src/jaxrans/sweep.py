@@ -48,7 +48,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .case import Case
+from .case import Case, CaseError
 from .core.state import freestream_primitive
 from .io.output import environment_record, git_revision
 from .mesh.atlas import Atlas
@@ -181,6 +181,9 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
     most ``slots`` batched slots (default: one per chain) split over
     ``devices`` (default all, at most one per slot). ``console``: a line per block and running
     point, as a single run prints them (``io/monitor.py``), the point first."""
+    if case.fixed_lift is not None:
+        raise CaseError("a sweep runs at given incidences: 'freestream.target_cl' (fixed lift) is not "
+                        "implemented in a sweep; set it to null")
     chains = tuple(tuple(chain) for chain in chains if len(chain))
     if not chains:
         raise ValueError("a sweep needs at least one point")

@@ -40,6 +40,8 @@ class ExitReason:
     NON_FINITE = "non_finite"
     STALLED = "stalled"
     INTERRUPTED = "interrupted"
+    TARGET_NOT_REACHED = "target_not_reached"
+    """A fixed-lift run whose incidence left the range (``simulation.py``)."""
 
 
 @dataclass

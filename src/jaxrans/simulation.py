@@ -21,12 +21,13 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
+from .core.state import freestream_vector
 from .mesh.atlas import Atlas
 from .mesh.coarsen import prolong
 from .mesh.quality import quality
 from .numerics.residual import make_residual, swept_atlas
 from .numerics.slabs import SlabAtlas
-from .case import Case
+from .case import Case, CaseError
 from .post.forces import Forces, force_coefficients, integrate_forces, surface
 from .io.monitor import RunLog, write_history_csv
 from .io.results import (HISTORY, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, config_record, write_summary,
@@ -34,6 +35,7 @@ from .io.results import (HISTORY, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, conf
 from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit
 from .solvers.driver import ConvergenceHistory, ExitReason, run_to_steady
+from .solvers.fixed_lift import MAX_ALPHA_DEG, FixedLiftState, correct_incidence, initial_state as fixed_lift_state
 from .solvers.monitors import Monitors
 
 
@@ -117,6 +119,9 @@ class Result:
     levels: tuple[dict, ...] = ()
     table: tuple[tuple[str, ...], np.ndarray] = ((), np.zeros((0, 0)))
     """Every iteration's monitors (``io/monitor.py``), all grids of a sequence."""
+    start_alpha_deg: float | None = None
+    """A fixed-lift run (``case.fixed_lift``): the incidence it started from;
+    ``case.flow.alpha_deg`` is the one it found."""
 
     @property
     def seconds(self) -> float:
@@ -133,6 +138,15 @@ class Result:
     def surface(self) -> dict[str, np.ndarray]:
         """Wall distributions per face: ``x``, ``y``, ``body``, ``cp`` [, ``cf``]."""
         return surface(self.U, self.grid, self.case.flow)
+
+    def fixed_lift_record(self) -> dict[str, float]:
+        """A fixed-lift run's target, the incidence found and the one started
+        from, the lift error left and the settings (``summary.json``)."""
+        config = self.case.fixed_lift
+        return {"target_cl": config.target_cl, "alpha_deg": self.case.flow.alpha_deg,
+                "start_alpha_deg": self.start_alpha_deg, "cl_error": self.forces.cl - config.target_cl,
+                "lift_slope": config.lift_slope, "update_interval": config.update_interval,
+                "max_step_deg": config.max_step_deg}
 
     def write(self, directory: str | Path | None = None, extra: dict | None = None,
               tecplot: bool = False) -> Path:
@@ -168,6 +182,7 @@ class Result:
                      "quality": quality(mesh).record()},
             "flow": asdict(case.flow),
             **({"freestream": asdict(case.freestream)} if case.freestream is not None else {}),
+            **({"fixed_lift": self.fixed_lift_record()} if case.fixed_lift is not None else {}),
             "case_files": case.raw,
             "resolved": config_record(case),
             **(extra or {}),
@@ -220,6 +235,43 @@ def make_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
     return with_forces, state
 
 
+def make_fixed_lift_stepper(case: Case, grid: Atlas, initial: Array | None = None
+                            ) -> tuple[Callable, FixedLiftState]:
+    """``(step, initial state)`` of a run at the target lift
+    ``case.fixed_lift`` (solvers/fixed_lift.py), from the incidence
+    ``case.flow.alpha_deg``. The step builds the freestream from the carried
+    incidence, takes one step of the case's path there (``make_stepper``,
+    forces included), then corrects the incidence from the CL it reports.
+    Ghosts and canvas gaps hold the freestream (their residual is ``U -
+    U_0``, ``numerics/residual.py``): after a correction they take the new
+    one, as a continued sweep point does (``warm_start``). The incidence,
+    the target and the counter are traced, so ``jax.vmap`` maps the step
+    over a batch of targets (``state.target_cl``)."""
+    flow, numerics, config = case.flow, case.numerics, case.fixed_lift
+    components = swept_atlas(grid, flow).components
+    distance = make_residual(grid, flow, numerics).distance        # once, not per trace
+
+    def freestream(alpha_deg: Array) -> Array:
+        return freestream_vector(flow.mach, jnp.deg2rad(alpha_deg), flow.gamma, components, xp=jnp,
+                                 sweep_rad=flow.sweep_rad).astype(numerics.dtype)
+
+    def at(alpha_deg: Array):
+        return make_stepper(case, grid, freestream=freestream(alpha_deg), distance=distance, monitors=True)
+
+    def step(state: FixedLiftState) -> tuple[FixedLiftState, Monitors]:
+        advanced, report = at(state.alpha_deg)[0](state.inner)
+        count = state.count + 1
+        alpha = correct_incidence(state.alpha_deg, report.cl, state.target_cl, count, config)
+        fresh = make_residual(grid, flow, numerics, freestream=freestream(alpha),
+                              distance=distance).initial_state(numerics.dtype)
+        advanced = advanced._replace(U=warm_start(fresh, advanced.U, grid))
+        return FixedLiftState(advanced, alpha, state.target_cl, count), report
+
+    alpha = jnp.asarray(flow.alpha_deg, dtype=numerics.dtype)
+    inner = make_stepper(case, grid, freestream=freestream(alpha), distance=distance, initial=initial)[1]
+    return step, fixed_lift_state(inner, flow.alpha_deg, config.target_cl, numerics.dtype)
+
+
 def warm_start(fresh: Array, initial: Array, grid: Atlas) -> Array:
     """``initial`` in the physical cells of ``grid``, ``fresh`` (the freestream
     start) elsewhere: a solution continued to new conditions on the same grid."""
@@ -243,21 +295,29 @@ def run(case: Case, grid: Atlas | None = None, log: RunLog | None = None, device
     grid = case.grid() if grid is None else grid
     log = RunLog(console=None) if log is None else log
     devices = tuple(devices) if devices is not None and len(devices) > 1 else None
+    if case.fixed_lift is not None and devices:
+        raise CaseError("'freestream.target_cl' (fixed lift) runs on one device; "
+                        "split over several (slabs) it is not implemented")
+    lifted = {} if case.fixed_lift is None else {"start_alpha_deg": case.flow.alpha_deg}
     if initial is not None:
-        return replace(_march(case, grid, log, None, devices, initial=initial), table=log.table())
+        return replace(_march(case, grid, log, None, devices, initial=initial), table=log.table(), **lifted)
     levels, start = [], None
     for level in range(case.sequencing, 0, -1):
         coarse = case.grid(coarsen=level)
         log.level(level, coarse)
         r = _march(case, coarse, log, start)
         levels.append({"cells": coarse.cells, "iterations": r.history.n_iters, "seconds": r.seconds,
-                       "exit_reason": r.history.reason, "cl": r.forces.cl, "cd": r.forces.cd})
-        if r.history.reason == ExitReason.INTERRUPTED:          # Ctrl-C: the coarse grid's result
-            return replace(r, levels=tuple(levels[:-1]), table=log.table())
+                       "exit_reason": r.history.reason, "cl": r.forces.cl, "cd": r.forces.cd,
+                       **({"alpha_deg": r.case.flow.alpha_deg} if lifted else {})})
+        if r.history.reason in (ExitReason.INTERRUPTED, ExitReason.TARGET_NOT_REACHED):
+            # Ctrl-C, or a lift no incidence gives: the coarse grid's result.
+            return replace(r, levels=tuple(levels[:-1]), table=log.table(), **lifted)
         start = (r.U, coarse)
+        if lifted:                                  # the next level starts from the incidence found
+            case = replace(case, flow=r.case.flow)
     if levels:
         log.level(0, grid)
-    return replace(_march(case, grid, log, start, devices), levels=tuple(levels), table=log.table())
+    return replace(_march(case, grid, log, start, devices), levels=tuple(levels), table=log.table(), **lifted)
 
 
 def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | None,
@@ -268,14 +328,22 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
     length = case.grid_spec.force_reference()
     if devices:
         grid = SlabAtlas.of(grid, devices)
-    step, state = make_stepper(case, grid, initial=initial, monitors=True)
+    # Resolved before tracing: without a target the step is the case's own.
+    lifted = case.fixed_lift is not None
+    if lifted:
+        step, state = make_fixed_lift_stepper(case, grid, initial=initial)
+    else:
+        step, state = make_stepper(case, grid, initial=initial, monitors=True)
+    inner = state.inner if lifted else state
     if start is not None:
-        state = state._replace(U=prolong(*start, grid, state.U))
-    log.start(swept_atlas(grid, flow), state.U.shape[0], swept_atlas(grid, flow).components)
+        inner = inner._replace(U=prolong(*start, grid, inner.U))
+        state = state._replace(inner=inner) if lifted else inner
+    log.start(swept_atlas(grid, flow), inner.U.shape[0], swept_atlas(grid, flow).components)
 
     cl_history: list[float] = []
     coefficients: list[tuple[float, float, float]] = []
     peak = [0.0]
+    out_of_reach = [False]
 
     def on_block(index: int, current, monitors: Monitors) -> bool:
         residuals = monitors.residual
@@ -286,17 +354,27 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
         cl_history.append(last[0])
         coefficients.append(last)
         log(index * case.block_iters, monitors, peak[0])
+        if lifted and abs(float(current.alpha_deg)) > MAX_ALPHA_DEG:
+            out_of_reach[0] = True                  # no incidence gives the target: stop
+            return True
         # NaN (too few blocks) compares false: a short run never stops here.
         return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]))
 
     state, history = run_to_steady(
         step, state,
         max_iters=numerics.max_iters, tol=numerics.tol, block_iters=case.block_iters,
-        on_block=on_block, finite_check=lambda s: jnp.all(jnp.isfinite(s.U)), slabs=devices,
+        on_block=on_block, finite_check=lambda s: jnp.all(jnp.isfinite((s.inner if lifted else s).U)),
+        slabs=devices,
     )
+    U = state.inner.U if lifted else state.U
+    if lifted:                                      # the result is at the incidence found
+        if out_of_reach[0] and history.reason == ExitReason.SETTLED:      # the stop above, not the forces'
+            history = replace(history, reason=ExitReason.TARGET_NOT_REACHED)
+        flow = replace(flow, alpha_deg=float(state.alpha_deg))
+        case = replace(case, flow=flow)
     return Result(
-        case=case, grid=grid, U=state.U,
-        forces=integrate_forces(state.U, grid, flow, length),
+        case=case, grid=grid, U=U,
+        forces=integrate_forces(U, grid, flow, length),
         history=history, cl_history=np.asarray(cl_history),
         timing=Timing.of(history, case.block_iters, grid.cells, devices=len(devices) if devices else 1),
     )

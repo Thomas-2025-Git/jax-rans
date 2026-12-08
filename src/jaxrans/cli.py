@@ -128,7 +128,9 @@ def header(case, grid) -> list[str]:
     lines = [f"case     {case.name}" + (f": {case.description}" if case.description else "")]
     model = ("" if flow.inviscid else f", {flow.turbulence}" if flow.turbulence else ", laminar")
     swept = f", sweep {flow.sweep_deg:g} deg (in-plane Mach {flow.in_plane_mach:.4g})" if flow.swept else ""
-    lines.append(f"flow     Mach {flow.mach:g}, alpha {flow.alpha_deg:g} deg{swept}{model}")
+    incidence = (f"target CL {case.fixed_lift.target_cl:g} from alpha {flow.alpha_deg:g} deg"
+                 if case.fixed_lift is not None else f"alpha {flow.alpha_deg:g} deg")
+    lines.append(f"flow     Mach {flow.mach:g}, {incidence}{swept}{model}")
     if case.freestream is not None:
         lines.extend("         " + line for line in case.freestream.lines(flow.mach, flow.gamma))
     report = quality(grid.mesh)
@@ -184,10 +186,16 @@ def _run(args, case, grid, out: Path, console) -> int:
     from .core.state import first_bad_cell
     from .io.monitor import RunLog
     from .simulation import run
+    from .solvers.driver import ExitReason
+    from .solvers.fixed_lift import MAX_ALPHA_DEG
 
     devices = jax.devices()[:args.devices] if args.devices > 1 else None
     if devices is not None and len(devices) < args.devices:
         print(f"error: --devices {args.devices}, but only {len(devices)} device(s) visible", file=sys.stderr)
+        return 2
+    if devices is not None and case.fixed_lift is not None:
+        print("error: --devices with 'freestream.target_cl' (fixed lift) is not implemented: run on one device",
+              file=sys.stderr)
         return 2
     initial = None
     if args.restart is not None:
@@ -208,6 +216,13 @@ def _run(args, case, grid, out: Path, console) -> int:
     print(f"result   {result.history.summary()}", file=console)
     for line in result.forces.summary().splitlines():
         print(f"         {line}", file=console)
+    if case.fixed_lift is not None:
+        lift = result.fixed_lift_record()
+        print(f"         alpha = {lift['alpha_deg']:+.6f} deg for CL {lift['target_cl']:g} (from "
+              f"{lift['start_alpha_deg']:g} deg), CL - target = {lift['cl_error']:+.1e}", file=console)
+        if result.history.reason == ExitReason.TARGET_NOT_REACHED:
+            print(f"         the incidence passed {MAX_ALPHA_DEG:g} deg: no incidence gives CL "
+                  f"{lift['target_cl']:g} here", file=console)
     print(f"time     {result.timing.summary()}", file=console)
     print(f"written  {out}", file=console)
     physical, cell = first_bad_cell(result.U, case.flow.gamma, grid.components)
@@ -224,6 +239,10 @@ def _sweep(args, case, grid, out: Path, console) -> int:
 
     from .sweep import SUCCESS, chains_of, run_sweep
 
+    if case.fixed_lift is not None:
+        print("error: a sweep runs at given incidences: 'freestream.target_cl' (fixed lift) is not implemented "
+              "in a sweep; --set case.freestream.target_cl=null", file=sys.stderr)
+        return 2
     if args.alpha is None:
         alphas = [case.flow.alpha_deg]
     else:
