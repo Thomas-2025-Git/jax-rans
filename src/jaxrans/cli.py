@@ -20,7 +20,9 @@ restarted, its first step is first order. Ctrl-C stops a run and still writes it
 writes ``grid.cgns`` with per-cell quality fields (``Volume``, ``MinAngle``,
 ``AspectRatio``, ``Growth``) to open in ParaView or Tecplot. ``run`` solves
 and writes a result directory (io/results.py). ``sweep`` solves many
-operating points, each continued from the previous one (sweep.py).
+operating points, each continued from the previous one (sweep.py); on a
+time-accurate case it marches every point side by side from its own
+freestream, one batch (``simulation.run_unsteady_batch``).
 
 Exit status: 0 when every run converged or settled, 1 otherwise, 2 for an
 input error, 130 when interrupted.
@@ -260,6 +262,14 @@ def _sweep(args, case, grid, out: Path, console) -> int:
 
     from .sweep import SUCCESS, chains_of, run_sweep
 
+    if case.unsteady is not None and args.split != 1:
+        print("error: a time-accurate sweep has no chains to split (every point runs side by side); "
+              "drop --split", file=sys.stderr)
+        return 2
+    if case.unsteady is not None and args.devices is not None and args.devices > 1:
+        print("error: a time-accurate sweep runs on one device; drop --devices", file=sys.stderr)
+        return 2
+
     if args.alpha is None:
         alphas = [case.flow.alpha_deg]
     else:
@@ -275,6 +285,8 @@ def _sweep(args, case, grid, out: Path, console) -> int:
         return 2
     if args.cold:                                  # nothing to continue from: every point side by side
         chains = [[point] for chain in chains for point in chain]
+    if case.unsteady is not None:
+        return _march_batch(args, case, grid, out, console, [point for chain in chains for point in chain])
     print(f"sweep    {sum(map(len, chains))} points in {len(chains)} chain(s), "
           f"{'cold' if args.cold else 'continued'}, on {[str(d) for d in jax.devices()]}", file=console)
     sweep = run_sweep(case, chains, grid, continuation=not args.cold, devices=args.devices,
@@ -289,6 +301,38 @@ def _sweep(args, case, grid, out: Path, console) -> int:
     print(f"time     {sweep.timing.summary()}", file=console)
     print(f"written  {out}", file=console)
     return int(not all(r.history.reason in SUCCESS for r in sweep.results))
+
+
+def _march_batch(args, case, grid, out: Path, console, points) -> int:
+    """A time-accurate sweep: every point marched side by side, a result directory each."""
+    import jax
+
+    from .simulation import run_unsteady_batch
+
+    print(f"sweep    {len(points)} time-accurate points side by side, each from its freestream, "
+          f"on {[str(d) for d in jax.devices()][:1]}", file=console)
+
+    def progress(point, step, time, inner_iters, orders, forces):
+        print(f"{point.name:>16} {step:8d}  t {time:10.4f}  inner {inner_iters.mean():5.1f} "
+              f"({orders.mean():5.2f} orders)  {forces.summary().splitlines()[0]}", file=console)
+
+    results = run_unsteady_batch(case, points, grid, directory=out, progress=None if args.quiet else progress,
+                                 tecplot=args.tecplot)
+    print(f"{'point':>16} {'CL':>10} {'CD':>10} {'CM':>10} {'steps':>6} {'inner':>6}  exit", file=console)
+    for point, result in zip(points, results):
+        f = result.forces
+        inner = result.inner_iters.mean() if result.steps else float("nan")
+        print(f"{point.name:>16} {f.cl:+10.6f} {f.cd:+10.6f} {f.cm:+10.6f} {result.steps:6d} {inner:6.2f}  "
+              f"{result.march.reason}", file=console)
+    seconds = results[0].seconds
+    steps = max(r.steps for r in results)
+    print(f"time     {seconds:.1f} s for {len(points)} points, "
+          f"{seconds / max(steps, 1) / len(points):.3f} s a step and point (compilation included)", file=console)
+    print(f"written  {out}", file=console)
+    reasons = [r.march.reason for r in results]
+    if "interrupted" in reasons:
+        return 130
+    return int(not all(reason == "completed" for reason in reasons))
 
 
 if __name__ == "__main__":

@@ -71,6 +71,13 @@ side by side):
 Example: `jaxrans sweep examples/rae2822_transonic_sa --alpha -2 6 1 --mach 0.70 0.73 --out results/rae_polars`
 (two polars of nine angles, side by side).
 
+On a **time-accurate case** (`time_model`: `implicit_unsteady`), `sweep`
+marches every point side by side in one batch, each from its own freestream,
+for the case's number of steps: there is nothing to continue, so `--cold`
+changes nothing, and `--split` and `--devices` above 1 are refused. Each point
+writes the folder a time-accurate `run` writes, named by the point
+([Unsteady flow](unsteady.md)).
+
 ### Ctrl-C and exit status
 
 Ctrl-C stops a run cleanly: it still writes its result folder, with the exit

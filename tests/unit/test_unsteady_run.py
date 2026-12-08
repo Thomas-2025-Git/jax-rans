@@ -190,3 +190,17 @@ def test_a_batch_writes_a_result_directory_per_point(batch) -> None:
         assert saved.summary["batch"]["point"] == point.name and saved.summary["time"]["steps"] == 7
         assert saved.summary["flow"]["mach"] == point.mach and len(saved.surface) == 1
 
+
+def test_the_command_line_sweeps_a_time_accurate_case_side_by_side(tmp_path, capsys) -> None:
+    (tmp_path / "case.json").write_text(json.dumps(CASE))
+    (tmp_path / "numerical.json").write_text(json.dumps(NUMERICAL))
+    out = tmp_path / "out"
+    assert main(["sweep", str(tmp_path), "--alpha", "0", "2", "2", "--split", "2"]) == 2
+    assert "--split" in capsys.readouterr().err
+    assert main(["sweep", str(tmp_path), "--devices", "2"]) == 2 and "one device" in capsys.readouterr().err
+    assert main(["sweep", str(tmp_path), "--alpha", "0", "2", "2", "--mach", "0.5", "--out", str(out), "--quiet",
+                 "--set", "numerical.unsteady.max_steps=3", "--set", "numerical.unsteady.save_interval=null"]) == 0
+    printed = capsys.readouterr().out
+    assert "2 time-accurate points side by side" in printed
+    for name in ("M0.5000_a+0.00", "M0.5000_a+2.00"):
+        assert name in printed and len(load_result(out / name).history["Step"]) == 3
