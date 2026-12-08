@@ -50,8 +50,8 @@ def steady(coarse_grid):
 @pytest.mark.parametrize("scheme", sorted(unsteady.TIME_SCHEMES))
 def test_a_steady_solution_does_not_move_in_time(scheme, steady) -> None:
     atlas, flow, operator, newton, state = steady
-    step = jax.jit(unsteady.make_physical_step(newton, operator, scheme, 0.1, max_inner_iters=20, inner_tol=3.0))
-    marched = unsteady.initial_state(state)
+    step = jax.jit(unsteady.make_physical_step(newton, operator, scheme, max_inner_iters=20, inner_tol=3.0))
+    marched = unsteady.initial_state(state, 0.1)
     for _ in range(10):
         marched, _ = step(marched)
     assert float(jnp.max(jnp.abs(marched.newton.U - state.U))) < 1e-10
@@ -70,9 +70,9 @@ def marched_with(scheme: str, dt: float, steady) -> tuple[np.ndarray, float]:
     x, y = operator.grid.centres
     pulse = PULSE_HEIGHT * jnp.exp(-((x - 0.5) ** 2 + (y - 0.5) ** 2) / PULSE_WIDTH ** 2)
     start = state._replace(U=jnp.where(atlas.interior, state.U * (1.0 + pulse), state.U))
-    advance = unsteady.make_physical_step(newton, operator, scheme, dt, max_inner_iters=40, inner_tol=10.0)
+    advance = unsteady.make_physical_step(newton, operator, scheme, max_inner_iters=40, inner_tol=10.0)
     steps = round(SPAN / dt)
-    end, march = run_in_time(lambda s: advance(s), unsteady.initial_state(start), n_steps=steps, block_steps=steps)
+    end, march = run_in_time(advance, unsteady.initial_state(start, dt), n_steps=steps, block_steps=steps)
     # Every step ended at the floor, not at the iteration ceiling.
     assert march.outputs["inner_iters"].max() < 40
     return np.asarray(end.newton.U[0]), float(force_coefficients(end.newton.U, atlas, flow)["cl"])

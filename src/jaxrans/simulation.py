@@ -374,6 +374,14 @@ class UnsteadyResult:
                 f"(least {self.orders.min():.2f}); {self.seconds:.1f} s, {per_step:.3f} s a step")
 
 
+def _time_accurate(case: Case):
+    """The case's ``unsteady`` section; a steady case is refused."""
+    if case.unsteady is None:
+        raise CaseError(f"case '{case.name}' is steady; set 'time_integration.time_model' to "
+                        "'implicit_unsteady' and give the section 'unsteady', or use run")
+    return case.unsteady
+
+
 def code_time_step(case: Case) -> float:
     """The case's physical time step in the solver's unit."""
     return case.unsteady.time_step * case.grid_spec.reference_length / case.flow.mach
@@ -384,6 +392,97 @@ def physical_steps(case: Case) -> int:
     config = case.unsteady
     counts = [steps_to(config.max_physical_time, config.time_step)] if config.max_physical_time is not None else []
     return min(counts + ([config.max_steps] if config.max_steps is not None else []))
+
+
+def make_time_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
+                      distance: Array | None = None, mu_inf: Array | None = None,
+                      time_step: float | Array | None = None,
+                      initial: Array | None = None) -> tuple[Callable, unsteady.UnsteadyState]:
+    """``(step, initial state)`` of a time-accurate case: ``step(state) ->
+    (state, record)`` takes one physical step and records its
+    ``inner_iters``, ``orders`` and the forces after it, ``cl``, ``cd``,
+    ``cm``. As in ``make_stepper``, ``freestream`` and ``mu_inf``, possibly
+    traced, replace the case's, and ``initial`` the freestream start; the time
+    step, in the solver's unit (default the case's, ``code_time_step``), is
+    carried by the state and may be traced too (``solvers/unsteady.py``)."""
+    config = _time_accurate(case)
+    flow, numerics = case.flow, case.numerics
+    reference = case.grid_spec.force_reference()
+    operator = make_residual(grid, flow, numerics, freestream=freestream, distance=distance, mu_inf=mu_inf)
+    newton = implicit.initial_state(operator, case.implicit, dtype=numerics.dtype)
+    if initial is not None:
+        newton = newton._replace(U=warm_start(newton.U, initial, grid))
+    advance = unsteady.make_physical_step(_newton_step(case, grid, operator, freestream, mu_inf), operator,
+                                          config.temporal_discretization, config.max_inner_iters,
+                                          config.inner_tol)
+
+    def step(state):
+        state, record = advance(state)
+        coefficients = force_coefficients(state.newton.U, grid, flow, reference, freestream=freestream,
+                                          mu_inf=mu_inf)
+        return state, {**record, **{name: coefficients[name] for name in ("cl", "cd", "cm")}}
+
+    return step, unsteady.initial_state(newton, code_time_step(case) if time_step is None else time_step)
+
+
+class _TimeOutput:
+    """The files of one time-accurate case: ``history.csv`` and the snapshots
+    as the march goes, the final ones at its end (``run_unsteady``)."""
+
+    def __init__(self, case: Case, grid: Atlas, directory: Path, dt: float):
+        self.case, self.grid, self.directory, self.dt = case, grid, directory, dt
+        self.title = f"{case.name}: {case.description}" if case.description else case.name
+        self.saved: list[int] = []
+        directory.mkdir(parents=True, exist_ok=True)
+
+    def block(self, taken: int, U: Array, record: dict[str, np.ndarray]) -> None:
+        """The rows of a block's steps (``record``: ``(steps,)`` each), and the
+        fields ``U`` after it at every ``save_interval``."""
+        config, count = self.case.unsteady, len(record["cl"])
+        steps = np.arange(taken - count + 1, taken + 1)
+        write_time_history(
+            self.directory / HISTORY,
+            {"Step": steps, "Time_Code": steps * self.dt, "Time": steps * config.time_step,
+             "Inner_Iterations": record["inner_iters"], "Orders": record["orders"],
+             "CL": record["cl"], "CD": record["cd"], "CM": record["cm"]}, append=taken > count)
+        if config.save_interval is not None and taken % config.save_interval == 0:
+            write_volume(self.directory / snapshot_name(taken), self.grid.mesh,
+                         volume_fields(self.case, self.grid, U), self.case.flow,
+                         f"{self.title}, step {taken}, time {taken * config.time_step:g}")
+            self.saved.append(taken)
+
+    def finish(self, result: "UnsteadyResult", timing: dict, tecplot: bool = False, extra: dict | None = None) -> None:
+        """``volume.cgns`` (``volume.dat`` with ``tecplot``), ``surface.dat``, ``summary.json``."""
+        case, grid, directory, march = self.case, self.grid, self.directory, result.march
+        flow, config = case.flow, case.unsteady
+        _, distance = residual_and_distance(case, grid, result.U)
+        fields = volume_fields(case, grid, result.U, distance=distance)
+        write_volume(directory / VOLUME, grid.mesh, fields, flow, self.title)
+        if tecplot:
+            write_volume_tecplot(directory / VOLUME_TECPLOT, grid.mesh, fields, self.title)
+        write_surface(directory / SURFACE, wall_fields(case, grid, result.U, distance), grid.walls.faces, self.title)
+        forces = result.forces
+        write_summary(directory / SUMMARY, {
+            "case": case.name, "description": case.description,
+            "forces": {"cl": forces.cl, "cd": forces.cd, "cd_friction": forces.cd_friction, "cm": forces.cm,
+                       **({"cy": forces.cy} if forces.cy else {}),
+                       "bodies": [dict(zip(("cl", "cd", "cm"), b)) for b in forces.bodies]},
+            "time": {"exit_reason": march.reason, "steps": march.n_steps,
+                     "time": float(result.time[-1]) if march.n_steps else 0.0,
+                     "time_code": float(result.time_code[-1]) if march.n_steps else 0.0,
+                     "time_step": config.time_step, "time_step_code": self.dt,
+                     "inner_iterations_mean": float(result.inner_iters.mean()) if march.n_steps else 0.0,
+                     "orders_mean": float(result.orders.mean()) if march.n_steps else 0.0,
+                     "snapshots": list(self.saved)},
+            "timing": timing,
+            "grid": {"source": case.grid_spec.describe(case.directory), "cells": grid.cells,
+                     "quality": quality(grid.mesh).record()},
+            "flow": asdict(flow),
+            **({"freestream": asdict(case.freestream)} if case.freestream is not None else {}),
+            "case_files": case.raw,
+            "resolved": {**config_record(case), "unsteady": asdict(config)},
+            **(extra or {}),
+        })
 
 
 def run_unsteady(case: Case, grid: Atlas | None = None, *, initial: Array | None = None,
@@ -401,84 +500,30 @@ def run_unsteady(case: Case, grid: Atlas | None = None, *, initial: Array | None
     ``summary.json`` (``io/results.py``); ``tecplot`` adds ``volume.dat``.
     Ctrl-C ends the march as ``interrupted`` with the steps completed, and the
     result is still written."""
-    config = case.unsteady
-    if config is None:
-        raise CaseError(f"case '{case.name}' is steady; set 'time_integration.time_model' to "
-                        "'implicit_unsteady' and give the section 'unsteady', or use run")
+    config = _time_accurate(case)
     grid = case.grid() if grid is None else grid
-    flow, numerics = case.flow, case.numerics
+    flow = case.flow
     reference = case.grid_spec.force_reference()
     dt = code_time_step(case)
     n_steps = physical_steps(case)
-
-    operator = make_residual(grid, flow, numerics)
-    newton = implicit.initial_state(operator, case.implicit, dtype=numerics.dtype)
-    if initial is not None:
-        newton = newton._replace(U=warm_start(newton.U, initial, grid))
-    advance = unsteady.make_physical_step(_newton_step(case, grid, operator), operator,
-                                          config.temporal_discretization, dt, config.max_inner_iters,
-                                          config.inner_tol)
-
-    def step(state):
-        state, record = advance(state)
-        coefficients = force_coefficients(state.newton.U, grid, flow, reference)
-        return state, {**record, **{name: coefficients[name] for name in ("cl", "cd", "cm")}}
-
-    directory = Path(directory) if directory is not None else case.output / case.name
-    directory.mkdir(parents=True, exist_ok=True)
-    title = f"{case.name}: {case.description}" if case.description else case.name
-    saved: list[int] = []
+    step, start = make_time_stepper(case, grid, time_step=dt, initial=initial)
+    output = _TimeOutput(case, grid, Path(directory) if directory is not None else case.output / case.name, dt)
 
     def on_block(taken: int, state, record) -> None:
-        count = len(record["cl"])
-        steps = np.arange(taken - count + 1, taken + 1)
-        write_time_history(
-            directory / HISTORY,
-            {"Step": steps, "Time_Code": steps * dt, "Time": steps * config.time_step,
-             "Inner_Iterations": record["inner_iters"], "Orders": record["orders"],
-             "CL": record["cl"], "CD": record["cd"], "CM": record["cm"]}, append=taken > count)
-        if config.save_interval is not None and taken % config.save_interval == 0:
-            write_volume(directory / snapshot_name(taken), grid.mesh, volume_fields(case, grid, state.newton.U),
-                         flow, f"{title}, step {taken}, time {taken * config.time_step:g}")
-            saved.append(taken)
+        output.block(taken, state.newton.U, record)
         if progress is not None:
             progress(taken, taken * config.time_step, record["inner_iters"], record["orders"],
                      integrate_forces(state.newton.U, grid, flow, reference))
 
-    state, march = run_in_time(
-        step, unsteady.initial_state(newton), n_steps=n_steps, block_steps=case.block_iters, on_block=on_block,
-        finite_check=lambda s: jnp.all(jnp.isfinite(s.newton.U)))
-
+    state, march = run_in_time(step, start, n_steps=n_steps, block_steps=case.block_iters, on_block=on_block,
+                               finite_check=lambda s: jnp.all(jnp.isfinite(s.newton.U)))
     steps = np.arange(1, march.n_steps + 1)
     result = UnsteadyResult(
         case=case, grid=grid, U=state.newton.U, U_previous=state.U_prev,
         forces=integrate_forces(state.newton.U, grid, flow, reference), march=march,
-        time=steps * config.time_step, time_code=steps * dt, directory=directory, snapshots=tuple(saved))
-    _, distance = residual_and_distance(case, grid, result.U)
-    fields = volume_fields(case, grid, result.U, distance=distance)
-    write_volume(directory / VOLUME, grid.mesh, fields, flow, title)
-    if tecplot:
-        write_volume_tecplot(directory / VOLUME_TECPLOT, grid.mesh, fields, title)
-    write_surface(directory / SURFACE, wall_fields(case, grid, result.U, distance), grid.walls.faces, title)
-    forces = result.forces
-    write_summary(directory / SUMMARY, {
-        "case": case.name, "description": case.description,
-        "forces": {"cl": forces.cl, "cd": forces.cd, "cd_friction": forces.cd_friction, "cm": forces.cm,
-                   **({"cy": forces.cy} if forces.cy else {}),
-                   "bodies": [dict(zip(("cl", "cd", "cm"), b)) for b in forces.bodies]},
-        "time": {"exit_reason": march.reason, "steps": march.n_steps,
-                 "time": float(result.time[-1]) if march.n_steps else 0.0,
-                 "time_code": float(result.time_code[-1]) if march.n_steps else 0.0,
-                 "time_step": config.time_step, "time_step_code": dt,
-                 "inner_iterations_mean": float(result.inner_iters.mean()) if march.n_steps else 0.0,
-                 "orders_mean": float(result.orders.mean()) if march.n_steps else 0.0,
-                 "snapshots": list(saved)},
-        "timing": {"total_s": march.seconds, "first_block_s": march.first_block_seconds, "cells": grid.cells},
-        "grid": {"source": case.grid_spec.describe(case.directory), "cells": grid.cells,
-                 "quality": quality(grid.mesh).record()},
-        "flow": asdict(flow),
-        **({"freestream": asdict(case.freestream)} if case.freestream is not None else {}),
-        "case_files": case.raw,
-        "resolved": {**config_record(case), "unsteady": asdict(config)},
-    })
+        time=steps * config.time_step, time_code=steps * dt, directory=output.directory,
+        snapshots=tuple(output.saved))
+    output.finish(result, {"total_s": march.seconds, "first_block_s": march.first_block_seconds,
+                           "cells": grid.cells}, tecplot)
     return result
+

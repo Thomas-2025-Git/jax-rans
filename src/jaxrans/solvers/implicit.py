@@ -173,7 +173,11 @@ def make_newton_step(
         # Switched evolution relaxation: grow the CFL by the residual reduction
         # achieved, capped, and only when the Krylov solve earned it. Mulder and
         # van Leer, J. Comput. Phys. 59 (1985).
-        reduction = state.residual_norm / jnp.maximum(norm, 1e-300)
+        # The first step has no previous norm (inf): its reduction is inf, the
+        # growth cap, without the quotient whose tangent, inf times zero, is NaN.
+        known = jnp.isfinite(state.residual_norm)
+        reduction = jnp.where(known, jnp.where(known, state.residual_norm, 1.0) / jnp.maximum(norm, 1e-300),
+                              jnp.inf)
         cfl_next = jnp.where(
             accept & (linear_reduction < config.krylov_success) & (omega >= 1.0),
             cfl * jnp.clip(reduction, 1.0, config.cfl_growth),

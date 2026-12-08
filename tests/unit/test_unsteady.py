@@ -1,5 +1,5 @@
-"""The backward differences, and the physical term in the Newton step and its
-preconditioners."""
+"""The backward differences, the physical term in the Newton step and its
+preconditioners, and the physical step mapped over cases and differentiated."""
 
 from __future__ import annotations
 
@@ -9,8 +9,10 @@ import numpy as np
 import pytest
 
 from jaxrans.core.config import FlowConditions, ImplicitConfig, NumericsConfig
+from jaxrans.core.state import freestream_vector
 from jaxrans.mesh.block import Grid, rectangle_sides
 from jaxrans.numerics.residual import face_wave_speeds, make_residual
+from jaxrans.post.forces import force_coefficients
 from jaxrans.solvers import implicit, unsteady
 from jaxrans.solvers import preconditioners as pre
 
@@ -103,8 +105,8 @@ def test_a_uniform_flow_stays_uniform(scheme) -> None:
     operator = make_residual(atlas_of(far_field_box(), 2, False), flow, NumericsConfig(limiter="none"))
     config = ImplicitConfig(jacobian="exact")
     newton = implicit.make_newton_step(operator, config)
-    step = jax.jit(unsteady.make_physical_step(newton, operator, scheme, 0.05, max_inner_iters=10, inner_tol=3.0))
-    start = unsteady.initial_state(implicit.initial_state(operator, config))
+    step = jax.jit(unsteady.make_physical_step(newton, operator, scheme, max_inner_iters=10, inner_tol=3.0))
+    start = unsteady.initial_state(implicit.initial_state(operator, config), 0.05)
     state = start
     for n in range(10):
         previous = state
@@ -115,11 +117,12 @@ def test_a_uniform_flow_stays_uniform(scheme) -> None:
     assert float(jnp.max(jnp.abs(state.newton.U - start.newton.U))) < 1e-13
 
 
-def test_the_step_refuses_a_non_positive_time_step(setup) -> None:
-    _, operator, first_order = setup
-    newton = implicit.make_newton_step(operator, ImplicitConfig(), first_order)
+@pytest.mark.parametrize("dt", [0.0, -0.1, float("inf"), float("nan"), [0.1, 0.0]])
+def test_the_state_refuses_a_time_step_that_is_not_positive_and_finite(dt, setup) -> None:
+    """On the host, when the state is built: the traced step checks nothing."""
+    _, operator, _ = setup
     with pytest.raises(ValueError, match="time step"):
-        unsteady.make_physical_step(newton, operator, "bdf1", 0.0, 5, 3.0)
+        unsteady.initial_state(implicit.initial_state(operator, ImplicitConfig()), dt)
 
 
 def test_the_turbulence_row_takes_the_shift_and_a_rans_step_runs() -> None:
@@ -145,9 +148,103 @@ def test_the_turbulence_row_takes_the_shift_and_a_rans_step_runs() -> None:
 
     config = ImplicitConfig(max_relative_update=0.2)
     newton = implicit.make_newton_step(operator, config, make_residual(atlas, flow, numerics, first_order=True))
-    step = jax.jit(unsteady.make_physical_step(newton, operator, "bdf2", 0.02, max_inner_iters=8, inner_tol=2.0))
-    state = unsteady.initial_state(implicit.initial_state(operator, config))
+    step = jax.jit(unsteady.make_physical_step(newton, operator, "bdf2", max_inner_iters=8, inner_tol=2.0))
+    state = unsteady.initial_state(implicit.initial_state(operator, config), 0.02)
     for _ in range(3):
         state, outputs = step(state)
         assert float(outputs["orders"]) > 0.5 and bool(jnp.all(jnp.isfinite(state.newton.U)))
     assert float(jnp.max(jnp.abs(state.newton.U - state.U_prev))) > 0.0
+
+
+# --- Batches and derivatives: the step traced in the freestream and the time step ---------------
+
+CASES = ((2.0, 0.5, 0.2), (-1.0, 0.4, 0.3), (4.0, 0.6, 0.1))
+"""Incidence (degrees), Mach number and time step (the solver's unit) of three cases."""
+
+
+def traced_step(atlas, q, config: ImplicitConfig, max_inner_iters: int, inner_tol: float):
+    """The physical step of the 32 x 32 O-grid built from a (possibly traced)
+    freestream ``q``, as a batch builds it, and the Newton state it starts from."""
+    flow, numerics = FlowConditions(mach=0.5, alpha_deg=2.0), NumericsConfig(limiter="none")
+    operator = make_residual(atlas, flow, numerics, freestream=q)
+    jacobian = None if config.jacobian == "exact" else make_residual(atlas, flow, numerics, first_order=True,
+                                                                      freestream=q)
+    step = unsteady.make_physical_step(implicit.make_newton_step(operator, config, jacobian), operator, "bdf2",
+                                       max_inner_iters=max_inner_iters, inner_tol=inner_tol)
+    return step, implicit.initial_state(operator, config)
+
+
+def freestream_of(alpha_deg, mach):
+    return freestream_vector(mach, jnp.deg2rad(alpha_deg), GAMMA, 2, xp=jnp)
+
+
+def test_one_compiled_step_maps_over_incidence_mach_and_time_step(setup) -> None:
+    """``jax.jit(jax.vmap(step))`` over three cases that differ in all three
+    gives each case's own march: state to round-off, same inner iterations."""
+    atlas = setup[0]
+    config = ImplicitConfig()
+    qs = jnp.stack([freestream_of(a, m) for a, m, _ in CASES])
+    dts = jnp.asarray([dt for *_, dt in CASES])
+
+    def start(q, dt):
+        return unsteady.initial_state(traced_step(atlas, q, config, 6, 2.0)[1], dt)
+
+    def advance(state, q):
+        return traced_step(atlas, q, config, 6, 2.0)[0](state)
+
+    batched = jax.jit(jax.vmap(advance))
+    states, iterations = jax.vmap(start)(qs, dts), []
+    for _ in range(4):
+        states, record = batched(states, qs)
+        iterations.append(np.asarray(record["inner_iters"]))
+    iterations = np.stack(iterations)                                     # (steps, cases)
+    assert len(set(map(tuple, iterations.T))) > 1, "the cases should not all iterate alike"
+
+    alone = jax.jit(advance)
+    for k, (alpha, mach, dt) in enumerate(CASES):
+        state, own = start(freestream_of(alpha, mach), dt), []
+        for _ in range(4):
+            state, record = alone(state, freestream_of(alpha, mach))
+            own.append(int(record["inner_iters"]))
+        assert own == list(iterations[:, k])
+        for single, batch in ((state.newton.U, states.newton.U[k]), (state.U_prev, states.U_prev[k])):
+            scale = float(jnp.max(jnp.abs(single)))
+            assert float(jnp.max(jnp.abs(single - batch))) < 1e-11 * scale
+        assert float(states.dt[k]) == dt and int(states.step_index[k]) == 4
+
+
+def test_the_march_differentiates_in_the_time_step_and_the_incidence() -> None:
+    """Forward mode through two physical steps (``bdf1`` then ``bdf2``) of a
+    16 x 16 O-grid, against central differences. Eight inner iterations a
+    step whatever the residual (``inner_tol`` out of reach), so the
+    differences see the same iteration as the derivative. Measured: CL to
+    2.8e-9 and the state to 4.7e-10 in the time step (h = 1e-5 dt), 6e-11
+    and 4e-11 in the incidence (h = 1e-5 rad). The derivative was NaN until
+    the CFL ramp's first quotient, inf over the norm, was guarded."""
+    from tests.karman_trefftz import make_o_grid
+
+    atlas = atlas_of(make_o_grid(16), 2, False)
+    config = ImplicitConfig(cfl=1e4, cfl_max=1e8, krylov_tol=1e-10)
+    flow = FlowConditions(mach=0.5, alpha_deg=2.0)
+
+    def march(dt, alpha):
+        q = freestream_vector(flow.mach, alpha, GAMMA, 2, xp=jnp)
+        step, newton = traced_step(atlas, q, config, max_inner_iters=8, inner_tol=30.0)
+        state = unsteady.initial_state(newton, dt)
+        for _ in range(2):
+            state, _ = step(state)
+        return state.newton.U, force_coefficients(state.newton.U, atlas, flow, freestream=q)["cl"]
+
+    dt, alpha = 0.2, float(np.deg2rad(2.0))
+    value = jax.jit(march)
+    derivative = jax.jit(lambda d, a, td, ta: jax.jvp(march, (d, a), (td, ta))[1])
+    inside = np.asarray(atlas.interior)
+    for tangent, h, tolerance in (((1.0, 0.0), 1e-5 * dt, 3e-8), ((0.0, 1.0), 1e-5, 1e-9)):
+        dU, dcl = derivative(dt, alpha, *tangent)
+        assert bool(jnp.all(jnp.isfinite(dU)))
+        (U_plus, cl_plus), (U_minus, cl_minus) = (value(dt + s * h * tangent[0], alpha + s * h * tangent[1])
+                                                  for s in (1.0, -1.0))
+        fd_U, fd_cl = np.asarray(U_plus - U_minus) / (2 * h), float(cl_plus - cl_minus) / (2 * h)
+        assert abs(float(dcl) - fd_cl) < tolerance * abs(fd_cl)
+        gap = np.abs(np.where(inside, np.asarray(dU) - fd_U, 0.0)).max()
+        assert gap < tolerance * np.abs(np.where(inside, fd_U, 0.0)).max()
