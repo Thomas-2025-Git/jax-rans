@@ -48,7 +48,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .case import Case
+from .case import Case, Point, at_point
 from .core.state import freestream_primitive
 from .io.output import environment_record, git_revision
 from .mesh.atlas import Atlas
@@ -60,24 +60,6 @@ from .solvers.driver import BATCH_AXIS, ConvergenceHistory, ExitReason, _mesh, m
 from .solvers.monitors import Monitors
 
 SUCCESS = (ExitReason.CONVERGED, ExitReason.SETTLED)
-
-
-@dataclass(frozen=True)
-class Point:
-    """One operating point: incidence (degrees) and freestream Mach number."""
-
-    alpha: float
-    mach: float
-
-    @property
-    def name(self) -> str:
-        return f"M{self.mach:.4f}_a{self.alpha:+.2f}"
-
-
-def at_point(case: Case, point: Point) -> Case:
-    """``case`` at ``point``; Reynolds number and temperature unchanged."""
-    flow = dataclasses.replace(case.flow, alpha_deg=float(point.alpha), mach=float(point.mach))
-    return dataclasses.replace(case, flow=flow, name=f"{case.name}_{point.name}")
 
 
 def chains_of(alphas: Sequence[float], machs: Sequence[float], split: int = 1) -> list[list[Point]]:

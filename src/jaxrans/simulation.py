@@ -17,6 +17,15 @@ field snapshots asked for. Its times are in the case's convective unit,
 ``reference_length / U_inf``; the solver's is the grid's length unit over the
 freestream speed of sound (core/constants.py), a factor ``reference_length /
 M`` from it.
+
+``run_unsteady_batch`` marches one case at many operating points side by
+side: one physical step, ``jax.vmap``-ed over the points, the freestream,
+``mu_inf`` and the time step (in the solver's unit, so it differs with the
+Mach number) traced, every point's own files written as it goes. The inner
+iteration of a batch runs until its slowest point is done, the others' updates
+masked out (``lax.while_loop`` under ``vmap``): each point keeps its own
+iterations and its own result, but the batch pays the slowest point's
+iterations at every step.
 """
 
 from __future__ import annotations
@@ -25,6 +34,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
@@ -34,7 +44,8 @@ from .mesh.coarsen import prolong
 from .mesh.quality import quality
 from .numerics.residual import make_residual, swept_atlas
 from .numerics.slabs import SlabAtlas
-from .case import Case, CaseError
+from .case import Case, CaseError, Point, at_point
+from .core.state import freestream_primitive
 from .post.forces import Forces, force_coefficients, integrate_forces, surface
 from .io.monitor import RunLog, write_history_csv
 from .io.results import (HISTORY, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, config_record, snapshot_name,
@@ -326,6 +337,9 @@ UnsteadyProgress = Callable[[int, float, np.ndarray, np.ndarray, Forces], None]
 """``(step, time, inner iterations and residual orders of the block's steps,
 forces) -> None``, once per block; the time in convective units."""
 
+BatchProgress = Callable[[Point, int, float, np.ndarray, np.ndarray, Forces], None]
+"""``UnsteadyProgress`` with the point first, once per block and running point."""
+
 
 @dataclass(frozen=True)
 class UnsteadyResult:
@@ -527,3 +541,103 @@ def run_unsteady(case: Case, grid: Atlas | None = None, *, initial: Array | None
                            "cells": grid.cells}, tecplot)
     return result
 
+
+def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None = None, *,
+                       initial: Array | None = None, directory: str | Path | None = None,
+                       progress: BatchProgress | None = None,
+                       tecplot: bool = False) -> tuple[UnsteadyResult, ...]:
+    """March ``case`` (time-accurate) at every operating point of ``points``
+    side by side, one ``UnsteadyResult`` per point, in their order. Every
+    point shares the case's grid, scheme, convective ``time_step`` and number
+    of steps; its incidence and Mach number (hence its time step in the
+    solver's unit) are traced arguments of one compiled, ``jax.vmap``-ed
+    physical step (module docstring).
+
+    ``initial``: one field on ``grid`` that starts every point, or one per
+    point (leading axis the points); default the freestream of each.
+    Written as ``run_unsteady`` writes one case, in ``directory /
+    point.name`` (default ``directory``: ``<case output>/<case name>_sweep``).
+    A point that turns non-finite stops alone as ``non_finite``, its state
+    frozen, and the others go on; Ctrl-C ends every point as
+    ``interrupted``, each result still written. ``progress``: as
+    ``run_unsteady``'s, the point first."""
+    config = _time_accurate(case)
+    points = tuple(points)
+    if not points:
+        raise ValueError("a batch needs at least one point")
+    if len({p.name for p in points}) != len(points):
+        raise ValueError(f"two points have the same name: {[p.name for p in points]}")
+    grid = case.grid() if grid is None else grid
+    flow, numerics = case.flow, case.numerics
+    reference = case.grid_spec.force_reference()
+    cases = tuple(at_point(case, p) for p in points)
+    dts = [code_time_step(c) for c in cases]
+    for dt in dts:                           # on the host: the traced step checks nothing
+        unsteady.check_time_step(dt)
+    n_steps = physical_steps(case)
+    viscous = not flow.inviscid
+    components = swept_atlas(grid, flow).components
+    dtype = numerics.dtype
+    q = jnp.asarray(np.stack([freestream_primitive(c.flow, components) for c in cases]), dtype)
+    mu = jnp.asarray([c.flow.mu_inf if viscous else 0.0 for c in cases], dtype)
+    distance = make_residual(grid, flow, numerics).distance
+
+    def stepper(f, m, dt, field=None):
+        return make_time_stepper(case, grid, freestream=f, distance=distance, mu_inf=m if viscous else None,
+                                 time_step=dt, initial=field)
+
+    def advance(carry):
+        states, f, m = carry
+        states, record = jax.vmap(lambda s, f1, m1: stepper(f1, m1, s.dt)[0](s))(states, f, m)
+        return (states, f, m), record
+
+    if initial is None:
+        start = jax.jit(jax.vmap(lambda f, m, dt: stepper(f, m, dt)[1]))(q, mu, jnp.asarray(dts, dtype))
+    else:
+        initial = jnp.asarray(initial, dtype)
+        per_point = initial.ndim == grid.interior.ndim + 2
+        if per_point and initial.shape[0] != len(points):
+            raise ValueError(f"initial holds {initial.shape[0]} fields for {len(points)} points")
+        start = jax.jit(jax.vmap(lambda f, m, dt, u: stepper(f, m, dt, u)[1],
+                                 in_axes=(0, 0, 0, 0 if per_point else None)))(q, mu, jnp.asarray(dts, dtype), initial)
+
+    root = Path(directory) if directory is not None else case.output / f"{case.name}_sweep"
+    outputs = [_TimeOutput(c, grid, root / p.name, dt) for c, p, dt in zip(cases, points, dts)]
+    running = np.ones(len(points), dtype=bool)
+
+    def finite_cases(states) -> Array:
+        U = states.newton.U
+        return jnp.all(jnp.isfinite(U), axis=tuple(range(1, U.ndim)))
+
+    def on_block(taken: int, carry, record) -> None:
+        states = carry[0]
+        U = states.newton.U
+        finite = np.asarray(finite_cases(states))
+        for k in np.flatnonzero(running):    # a point that stopped writes no more
+            own = {name: leaf[:, k] for name, leaf in record.items()}
+            outputs[k].block(taken, U[k], own)
+            if progress is not None:
+                progress(points[k], taken, taken * config.time_step, own["inner_iters"], own["orders"],
+                         integrate_forces(U[k], grid, cases[k].flow, reference))
+            running[k] = finite[k] and all(np.all(np.isfinite(v)) for v in own.values())
+
+    carry, march = run_in_time(advance, (start, q, mu), n_steps=n_steps, block_steps=case.block_iters,
+                               on_block=on_block, finite_check=lambda c: finite_cases(c[0]), batched=True)
+    states = carry[0]
+    timing = {"total_s": march.seconds, "first_block_s": march.first_block_seconds, "cells": grid.cells,
+              "cases": len(points)}
+    results = []
+    for k, (sub, point, output) in enumerate(zip(cases, points, outputs)):
+        own = march.case(k)
+        steps = np.arange(1, own.n_steps + 1)
+        U = states.newton.U[k]
+        result = UnsteadyResult(
+            case=sub, grid=grid, U=U, U_previous=states.U_prev[k],
+            forces=integrate_forces(U, grid, sub.flow, reference), march=own,
+            time=steps * config.time_step, time_code=steps * dts[k], directory=output.directory,
+            snapshots=tuple(output.saved))
+        output.finish(result, timing, tecplot, {"batch": {"point": point.name, "alpha": point.alpha,
+                                                          "mach": point.mach,
+                                                          "points": [p.name for p in points]}})
+        results.append(result)
+    return tuple(results)

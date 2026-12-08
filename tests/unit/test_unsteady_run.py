@@ -1,5 +1,6 @@
 """A time-accurate run end to end, on a grid small enough for the unit suite:
-what it returns, what it writes, and what refuses a case of the other kind."""
+what it returns, what it writes, and what refuses a case of the other kind;
+then a batch of operating points against the same runs alone."""
 
 from __future__ import annotations
 
@@ -9,10 +10,11 @@ import numpy as np
 import pytest
 
 from jaxrans import CaseError, run, run_unsteady
-from jaxrans.case import parse_case
+from jaxrans.case import Point, at_point, parse_case
 from jaxrans.cli import main
 from jaxrans.io.results import load_result, read_state, read_volume
-from jaxrans.simulation import code_time_step, physical_steps
+from jaxrans.numerics.residual import make_residual
+from jaxrans.simulation import code_time_step, physical_steps, run_unsteady_batch
 from jaxrans.sweep import chains_of, run_sweep
 
 CASE = {"general": {"case_name": "pulse"},
@@ -96,6 +98,8 @@ def test_each_kind_of_run_refuses_a_case_of_the_other_kind(result) -> None:
         run_sweep(case, chains_of([0.0, 1.0], [0.5]))
     with pytest.raises(CaseError, match="is steady"):
         run_unsteady(parse_case(CASE, {}))
+    with pytest.raises(CaseError, match="is steady"):
+        run_unsteady_batch(parse_case(CASE, {}), [Point(0.0, 0.5)])
 
 
 def test_the_command_line_marches_a_time_accurate_case(tmp_path, capsys) -> None:
@@ -129,3 +133,60 @@ def test_ctrl_c_ends_the_march_and_the_result_is_still_written(tmp_path) -> None
     assert run_.march.reason == "interrupted" and run_.steps == 6
     saved = load_result(run_.directory)
     assert saved.summary["time"]["exit_reason"] == "interrupted" and len(saved.history["Step"]) == 6
+
+
+# --- A batch of operating points --------------------------------------------------------------
+
+POINTS = (Point(2.0, 0.5), Point(-1.0, 0.45), Point(3.0, 0.55))
+"""The case's own point, another, and one started from a field with a NaN in it."""
+
+
+@pytest.fixture(scope="module")
+def batch(tmp_path_factory, result):
+    case = parse_case(CASE, NUMERICAL, tmp_path_factory.mktemp("batch"))
+    grid = case.grid()
+    fields = [make_residual(grid, at_point(case, p).flow, case.numerics).initial_state() for p in POINTS]
+    inside = np.argwhere(np.asarray(grid.interior))[0]
+    fields[2] = fields[2].at[(0, *inside)].set(np.nan)
+    seen = []
+    results = run_unsteady_batch(case, POINTS, grid, initial=np.stack(fields),
+                                 progress=lambda point, step, *_: seen.append((point.name, step)))
+    alone = run_unsteady(at_point(case, POINTS[1]), grid, directory=case.output / "alone")
+    return case, results, (result[1], alone), seen
+
+
+def test_every_point_of_a_batch_marches_as_it_would_alone(batch) -> None:
+    _, results, alone, _ = batch
+    for got, expected in zip(results, alone):
+        assert got.march.reason == "completed" and got.steps == 7
+        assert np.array_equal(got.inner_iters, expected.inner_iters)
+        for name in ("cl", "cd", "cm"):
+            assert np.allclose(getattr(got, name), getattr(expected, name), rtol=1e-10, atol=1e-13), name
+        assert np.allclose(got.time_code, expected.time_code, rtol=1e-15)
+    # The Mach number sets the step in the solver's unit: 0.05 * 2 / M.
+    assert results[1].time_code[0] == pytest.approx(0.1 / 0.45)
+
+
+def test_a_non_finite_point_stops_alone(batch) -> None:
+    case, results, _, seen = batch
+    bad = results[2]
+    assert bad.march.reason == "non_finite" and bad.steps == 3
+    assert bad.cl.shape == (3,) and not np.all(np.isfinite(bad.orders))
+    # It wrote its first block and nothing after; the others every block.
+    assert [step for name, step in seen if name == POINTS[2].name] == [3]
+    assert [step for name, step in seen if name == POINTS[0].name] == [3, 6, 7]
+    assert len(load_result(bad.directory).history["Step"]) == 3
+
+
+def test_a_batch_writes_a_result_directory_per_point(batch) -> None:
+    case, results, _, _ = batch
+    for point, run_ in zip(POINTS[:2], results):
+        assert run_.directory == case.output / "pulse_sweep" / point.name
+        saved = load_result(run_.directory)
+        assert np.allclose(saved.history["CL"], run_.cl, atol=1e-11)
+        assert run_.snapshots == (3, 6)
+        assert sorted(p.name for p in run_.directory.glob("volume_t*.cgns")) == [
+            "volume_t0000003.cgns", "volume_t0000006.cgns"]
+        assert saved.summary["batch"]["point"] == point.name and saved.summary["time"]["steps"] == 7
+        assert saved.summary["flow"]["mach"] == point.mach and len(saved.surface) == 1
+

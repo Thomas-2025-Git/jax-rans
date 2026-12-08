@@ -120,6 +120,30 @@ def test_a_non_finite_state_stops_the_march() -> None:
     assert march.reason == ExitReason.NON_FINITE and march.n_steps == 30
 
 
+def test_a_batch_marches_on_without_its_non_finite_case() -> None:
+    """Three cases counting from 0, 100 and 200; the second turns non-finite
+    at its step 12: it stops with its first two blocks and its state frozen,
+    the others take every step."""
+    def step(x):
+        value = jnp.where((x >= 100) & (x < 200) & (x - 100 >= 12), jnp.nan, 1.0)
+        return x + 1, {"n": x + 1, "value": value}
+
+    state, march = run_in_time(step, jnp.asarray([0, 100, 200]), n_steps=35, block_steps=10, batched=True)
+    assert march.case_reasons == (ExitReason.COMPLETED, ExitReason.NON_FINITE, ExitReason.COMPLETED)
+    assert march.case_steps == (35, 20, 35) and march.reason == ExitReason.NON_FINITE and march.n_steps == 35
+    assert np.array_equal(np.asarray(state), [35, 120, 235])          # frozen after its block
+    second = march.case(1)
+    assert second.n_steps == 20 and np.array_equal(second.outputs["n"], np.arange(101, 121))
+    assert np.isnan(second.outputs["value"][12]) and march.case(2).outputs["n"][-1] == 235
+
+
+def test_a_batch_whose_cases_all_fail_ends_early() -> None:
+    _, march = run_in_time(counting, jnp.asarray([0, 5]), n_steps=100, block_steps=10, batched=True,
+                           finite_check=lambda state: state < 30)
+    assert march.case_reasons == (ExitReason.NON_FINITE,) * 2 and march.case_steps == (30, 30)
+    assert march.n_steps == 30
+
+
 def test_the_caller_can_stop_the_march() -> None:
     _, march = run_in_time(counting, jnp.asarray(0), n_steps=100, block_steps=10,
                            on_block=lambda taken, state, outputs: taken >= 40)

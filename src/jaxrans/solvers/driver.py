@@ -9,7 +9,8 @@ partitions the rest of the step (GSPMD).
 
 ``run_in_time`` marches a fixed number of physical steps the same way (a
 time-accurate run has no convergence test, and its step returns a record per
-step, not a residual), on one device.
+step, not a residual), on one device; the step may advance a batch of cases,
+of which one that turns non-finite is frozen while the others go on.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol, Sequence
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from jax import Array, lax
 
@@ -237,15 +239,27 @@ def run_to_steady(
 @dataclass
 class TimeMarch:
     """A march in time: ``outputs``, the step's record stacked over the steps
-    taken (a pytree of arrays ``(n_steps, ...)``); ``reason``: ``COMPLETED``,
-    ``STOPPED`` (by ``on_block``), ``INTERRUPTED`` (Ctrl-C) or ``NON_FINITE``; times as in
-    ``ConvergenceHistory``."""
+    taken (a pytree of arrays ``(n_steps, ...)``, ``(n_steps, n_cases, ...)``
+    for a batch); ``reason``: ``COMPLETED``, ``STOPPED`` (by ``on_block``),
+    ``INTERRUPTED`` (Ctrl-C) or ``NON_FINITE``, for a batch the first case's
+    that did not complete; times as in ``ConvergenceHistory``. A batch's
+    ``case_reasons`` and ``case_steps``: each case's own, its steps those up
+    to and including the block in which it turned non-finite."""
 
     outputs: Any
     reason: str
     n_steps: int
     seconds: float = float("nan")
     first_block_seconds: float = float("nan")
+    case_reasons: tuple[str, ...] = ()
+    case_steps: tuple[int, ...] = ()
+
+    def case(self, k: int) -> "TimeMarch":
+        """Case ``k`` of a batch, as a single march."""
+        steps = self.case_steps[k]
+        outputs = None if self.outputs is None else jax.tree_util.tree_map(
+            lambda leaf: leaf[:steps, k], self.outputs)
+        return TimeMarch(outputs, self.case_reasons[k], steps, self.seconds, self.first_block_seconds)
 
 
 def steps_to(time: float, dt: float) -> int:
@@ -264,6 +278,7 @@ def run_in_time(
     block_steps: int = 20,
     on_block: Callable[[int, Any, Any], bool | None] | None = None,
     finite_check: Callable[[Any], Array] | None = None,
+    batched: bool = False,
 ) -> tuple[Any, TimeMarch]:
     """Take ``n_steps`` of ``step`` (``state -> (state, outputs)``, ``outputs``
     a pytree of arrays), ``block_steps`` per device call; the last block is
@@ -275,9 +290,19 @@ def run_in_time(
     ``NON_FINITE``; the outputs up to and including that block are kept.
     Ctrl-C stops it as ``INTERRUPTED`` with the blocks completed (``outputs``
     ``None`` when there is none).
+
+    ``batched``: ``step`` advances independent cases, the case the leading
+    axis of every leaf of the state and of the outputs (``(block, n_cases,
+    ...)`` once stacked), and ``finite_check`` returns ``(n_cases,)``. A case
+    that turns non-finite stops alone: from the next block on its state is
+    kept as it was (the step's update masked out, as a sweep masks its idle
+    slots, at the cost of computing it), and the march ends when every case
+    has stopped or ``n_steps`` are taken.
     """
     if n_steps < 1 or block_steps < 1:
         raise ValueError(f"n_steps and block_steps must be >= 1, got {n_steps} and {block_steps}")
+    if batched:
+        return _run_batch_in_time(step, state, n_steps, block_steps, on_block, finite_check)
     blocks: dict[int, Callable] = {}
     taken, reason = 0, ExitReason.COMPLETED
     collected: list[Any] = []
@@ -309,3 +334,56 @@ def run_in_time(
         return state, TimeMarch(None, reason, 0, time.perf_counter() - started, first_block)
     stacked = jax.tree_util.tree_map(lambda *leaves: np.concatenate(leaves), *collected)
     return state, TimeMarch(stacked, reason, taken, time.perf_counter() - started, first_block)
+
+
+def _run_batch_in_time(step, state, n_steps, block_steps, on_block, finite_check) -> tuple[Any, TimeMarch]:
+    """``run_in_time`` over a batch of cases (``batched``)."""
+    n_cases = jax.tree_util.tree_leaves(state)[0].shape[0]
+
+    def masked(carry):
+        current, live = carry
+        advanced, outputs = step(current)
+        keep = lambda new, old: jnp.where(live.reshape(live.shape + (1,) * (old.ndim - 1)), new, old)
+        return (jax.tree_util.tree_map(keep, advanced, current), live), outputs
+
+    blocks: dict[int, Callable] = {}
+    live = np.ones(n_cases, dtype=bool)
+    steps = np.zeros(n_cases, dtype=int)
+    reasons = np.full(n_cases, ExitReason.COMPLETED, dtype=object)
+    taken = 0
+    collected: list[Any] = []
+    started = time.perf_counter()
+    first_block = float("nan")
+    try:
+        while taken < n_steps and live.any():
+            length = min(block_steps, n_steps - taken)
+            if length not in blocks:
+                blocks[length] = make_block(masked, length)
+            (advanced, _), outputs = blocks[length]((state, jnp.asarray(live)))
+            outputs = jax.tree_util.tree_map(np.asarray, outputs)
+            if not collected:
+                first_block = time.perf_counter() - started
+            state, taken = advanced, taken + length
+            steps[live] = taken
+            collected.append(outputs)
+            stop = on_block(taken, state, outputs) if on_block is not None else False
+            finite = np.ones(n_cases, dtype=bool)
+            for leaf in jax.tree_util.tree_leaves(outputs):
+                finite &= np.all(np.isfinite(leaf.reshape(leaf.shape[:2] + (-1,))), axis=(0, 2))
+            if finite_check is not None:
+                finite &= np.asarray(finite_check(state), dtype=bool)
+            reasons[live & ~finite] = ExitReason.NON_FINITE
+            live &= finite
+            if stop and taken < n_steps:
+                reasons[live] = ExitReason.STOPPED
+                break
+    except KeyboardInterrupt:
+        reasons[live] = ExitReason.INTERRUPTED
+    seconds = time.perf_counter() - started
+    failures = [r for r in reasons if r != ExitReason.COMPLETED]
+    reason = failures[0] if failures else ExitReason.COMPLETED
+    if not collected:
+        return state, TimeMarch(None, reason, 0, seconds, first_block, tuple(reasons), (0,) * n_cases)
+    stacked = jax.tree_util.tree_map(lambda *leaves: np.concatenate(leaves), *collected)
+    return state, TimeMarch(stacked, reason, taken, seconds, first_block, tuple(reasons),
+                            tuple(int(n) for n in steps))
