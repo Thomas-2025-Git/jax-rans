@@ -76,7 +76,7 @@ marches every point side by side in one batch, each from its own freestream,
 for the case's number of steps: there is nothing to continue, so `--cold`
 changes nothing, and `--split` and `--devices` above 1 are refused. Each point
 writes the folder a time-accurate `run` writes, named by the point
-([Unsteady flow](unsteady.md)).
+([Unsteady flow](unsteady.md#6-many-cases-at-once)).
 
 ### Ctrl-C and exit status
 

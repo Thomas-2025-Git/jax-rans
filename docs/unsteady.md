@@ -43,8 +43,10 @@ gives both.
 A time-accurate case needs the implicit solver, and refuses what it would
 ignore: `convergence.tol`, `forces_tol`, `max_iters` and `grid_sequencing`,
 `settle_orders`, the `point_vortex` far field (its vortex follows the lift at once, a
-steady-state correction), and more than one device. Sweeps and
-derivatives are for steady cases.
+steady-state correction), and more than one device. Derivatives of a
+converged solution (`sensitivity`) are for steady cases; `jaxrans sweep`
+marches the operating points of a time-accurate case side by side
+([section 6](#6-many-cases-at-once)).
 
 ## 2. Running
 
@@ -145,3 +147,66 @@ coarse one is 5.9 % low in St. Compressibility at Mach 0.2 accounts for about
 
 The method, the measured order in time and the reasons for the defaults are
 in [Equations and method](theory.md) and the [design notes](dev/notes.md).
+
+## 6. Many cases at once
+
+Many small time-accurate cases run faster side by side than one after the
+other: one compiled step advances all of them, so the device does several
+cases' work per call.
+
+```bash
+jaxrans sweep CASE --alpha 0 4 1 --mach 0.5 0.6
+```
+
+on a time-accurate `CASE` marches the ten points (every angle at every Mach
+number) together, each
+from its own freestream, for the case's number of steps, and writes one
+result folder per point (`M0.5000_a+2.00/`, ...) with the files of section
+3. From Python:
+
+```python
+from jaxrans import load_case
+from jaxrans.case import Point
+from jaxrans.simulation import run_unsteady_batch
+
+case = load_case("path/to/case")       # time-accurate
+results = run_unsteady_batch(case, [Point(a, 0.5) for a in (0, 1, 2, 3, 4)])
+results[2].cl                          # one UnsteadyResult per point
+```
+
+`initial=` gives one starting field for every point, or one per point.
+
+**What the points share**: the grid, the scheme, the convective
+`time_step` and the number of steps. The incidence and the Mach number
+enter only through the freestream, and the time step in the solver's unit
+(`time_step * reference_length / Mach`) is part of each point's state, so
+one compilation serves them all.
+
+**What a batch costs**: every physical step iterates until the slowest
+point of the batch has converged its inner iterations. The other points
+stop changing as soon as they are done (their inner iterations and results
+are their own, the same as alone to round-off), but their share of the
+computation is still paid. Points that need very different numbers of inner
+iterations (a separated flow beside an attached one) waste part of the
+batch. A point that turns non-finite stops alone with the exit reason
+`non_finite`; the others go on. A batch runs on one device.
+
+Measured on one node of the pando cluster (Skylake-class CPU, 8 cores, the
+node shared with other jobs), NACA 0012 O-grid of 64 x 64 cells, Euler,
+Mach 0.5, angles spread over 0 to 4 degrees, `bdf2`, time step 0.05, 40
+steps in blocks of 10, timed over the last 30 steps (3.6 inner iterations a
+step for every point):
+
+| points | s per step | s per step and point | first block (compilation) | peak memory |
+|---|---|---|---|---|
+| 1 | 0.225 | 0.225 | 12.2 s | 0.79 GB |
+| 2 | 0.392 | 0.196 | 13.8 s | 0.82 GB |
+| 4 | 0.616 | 0.154 | 17.7 s | 0.79 GB |
+| 8 | 1.181 | 0.148 | 26.9 s | 0.88 GB |
+
+Eight points cost 1.5 times less per point than one. The peak memory of the
+process (resident set, compilation included) grows by under 0.1 GB from
+one point to eight on this grid, where a field of one case is 0.15 MB. On a
+GPU, where one small case leaves most of the device idle, the gain is
+expected to be larger; it has not been measured.
+

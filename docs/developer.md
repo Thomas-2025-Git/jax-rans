@@ -6,10 +6,12 @@ Each layer only imports from the layers below it.
 
 ```
 cli.py        the jaxrans command: mesh, run, sweep
-simulation.py load a case, build the operator, iterate (to steady state or in time), write the result
+simulation.py load a case, build the operator, iterate (to steady state or in time, one case or a batch
+              of operating points side by side), write the result
 sweep.py      chains of angles and Mach numbers, each point continued from the last, in one batch
 derivatives.py  sensitivity: derivatives of the forces in the angle of attack and Mach number
 case/         schema (every key, declared once), loader, domain (where the grid comes from),
+              point (a case at another incidence and Mach number),
               freestream (physical units: Reynolds number, temperature, standard atmosphere)
 io/           CGNS and Tecplot writers, the result directory (write and read), the run
               monitor (console lines, history.csv), provenance
@@ -76,8 +78,9 @@ JAX_PLATFORMS=cpu python -m pytest tests -q -m slow         # manufactured solut
 
 - `tests/unit/`: each piece on its own (fluxes, limiters, boundary
   conditions, grid generation and readers, viscous terms, SA terms, GMRES,
-  preconditioners, the driver, the schema, the time schemes and a short
-  time-accurate run).
+  preconditioners, the driver, the schema, the time schemes, a short
+  time-accurate run and a batch of them against single runs; the physical
+  step under `jit(vmap)` and its forward derivative).
 - `tests/verification/`: metric identities, freestream preservation, the
   implicit path, the Navier-Stokes manufactured solution, batched sweeps
   against single runs, the order in time of the backward differences.

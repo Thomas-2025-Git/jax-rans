@@ -73,6 +73,35 @@ last 10 judged; 16-core CPU.
 - **The steps of a device call are `convergence.block_iters`, the snapshots a
   key of their own.** One key for both would delay the history file and the
   non-finite check to the snapshot interval.
+- **The time step is carried by the state, the freestream by the operator;
+  neither is closed over.** The physical step took the time step as a Python
+  float, checked by a Python `if` and baked into `V/dt`, and its freestream
+  came with an operator built from the case, so cases at other incidences,
+  Mach numbers or steps needed a compilation each and could not share a
+  `jax.vmap`. `UnsteadyState.dt` is now a traced array, checked on the host
+  when the state is built, and the operator is built from a traced
+  freestream as the steady sweep builds its own. Carried rather than passed
+  beside the state: the drivers and a batch's masking see one pytree per
+  case, a restart keeps its step, and `jax.jvp` reaches it through the
+  state's tangent. A single run is unchanged: on the 32 x 32 case of
+  `test_unsteady_run`, 7 steps evaluated without `jit` are bitwise the
+  previous code's; compiled, CL moves by 1.1e-14 at most.
+- **A batch pays its slowest point's inner iterations.** Under `jax.vmap`
+  the inner `lax.while_loop` runs until every point is done; JAX keeps the
+  carry of a finished point as it was, so its iterations and result are its
+  own (within 2.3e-14 in CL of the same point alone), but it is computed
+  along. Splitting a batch by the iterations its points need, between
+  blocks, was not built: on the 64 x 64 case of `docs/unsteady.md` every
+  point took 3.6 inner iterations a step, and eight points cost 0.148 s a
+  step each against 0.225 s alone (pando, 8 cores).
+- **The CFL ramp's first quotient is guarded.** Each physical step starts
+  the ramp from an infinite previous norm; the reduction `inf / |R|` has
+  the forward value the ramp wants, but its tangent is `inf * 0`, NaN,
+  which `jnp.clip`'s derivative passes on: every forward derivative through
+  a step was NaN. The quotient is now taken only for a finite previous
+  norm. Forward values unchanged (a steady run of 150 iterations bitwise
+  so); two physical steps then agree with central differences to 2.8e-9
+  (time step) and 6e-11 (incidence) in CL.
 
 ## solvers/driver.py
 

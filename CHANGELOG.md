@@ -64,6 +64,21 @@ Breaking: the output files, the command line and the temperature keys changed.
   mean CD 1.349 and lift amplitude 0.330, against the incompressible 0.165,
   1.33 and 0.33 of Park, Kwon and Choi (1998), within 1.6 %, 1.4 % and 0.1 %.
   Steady results unchanged bitwise.
+- **Many time-accurate cases at once** (contributed by T. Zeinaty;
+  `jaxrans.simulation.run_unsteady_batch(case, points)`, `jaxrans sweep` on a
+  time-accurate case; docs/unsteady.md, section 6): one case marched at many
+  incidences and Mach numbers side by side, one compiled `jax.vmap`-ed
+  physical step, each point writing the folder a time-accurate run writes.
+  The physical step no longer closes over its time step and freestream:
+  `UnsteadyState.dt` is traced and the operator may be built from a traced
+  freestream, so the step maps over cases and differentiates in both
+  (`jax.jvp` through two steps agrees with central differences to 2.8e-9 in
+  the time step and 6e-11 in the incidence, after a guard in the CFL ramp
+  that made every forward derivative NaN). A batch point matches the same
+  point run alone to 2.3e-14 in CL with the same inner iterations; a point
+  that turns non-finite stops alone. On the 64 x 64 Euler O-grid, 8 cores of
+  a CPU node, eight points cost 0.148 s a step each against 0.225 s alone.
+  Single runs unchanged (bitwise without `jit`; steady runs bitwise).
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two
