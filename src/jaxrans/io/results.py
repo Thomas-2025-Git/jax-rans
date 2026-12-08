@@ -3,7 +3,8 @@
     volume.cgns    grid, boundary patches and cell fields (post/fields.py), every block
     surface.dat    wall distributions, one Tecplot zone per body
     volume.dat     optional (``tecplot=True``): volume.cgns as a Tecplot ASCII file
-    history.csv    one row per iteration (io/monitor.py)
+    history.csv    one row per iteration (io/monitor.py); time-accurate: one per physical step
+    volume_t<step>.cgns  time-accurate, every ``unsteady.save_interval`` steps: the fields then
     summary.json   forces, convergence, timing, the case as run, provenance
     log.txt        the console lines (written by the command line)
 
@@ -85,6 +86,25 @@ def write_surface(path: Path, wall: dict[str, np.ndarray], faces, title: str) ->
             data = {SURFACE_NAMES[k]: np.asarray(v)[pick] for k, v in wall.items() if k in SURFACE_NAMES}
             zones.append(TecplotZone(f"body {int(b)}", data))
     return write_tecplot(path, title, zones)
+
+
+def snapshot_name(step: int) -> str:
+    """The volume file of a time-accurate run's snapshot at ``step``: numbered,
+    so ParaView opens the snapshots of a directory as one time series."""
+    return f"volume_t{step:07d}.cgns"
+
+
+def write_time_history(path: Path, columns: dict[str, np.ndarray], append: bool = False) -> Path:
+    """A time-accurate run's ``history.csv``, one row per physical step, the
+    columns as named (integers stay integers); ``append`` adds rows to the
+    file a previous call began, so an interrupted run keeps its history."""
+    values = [np.asarray(v) for v in columns.values()]
+    formats = ["%d" if np.issubdtype(v.dtype, np.integer) else "%.12e" for v in values]
+    with open(path, "a" if append else "w") as out:
+        if not append:
+            out.write(",".join(columns) + "\n")
+        np.savetxt(out, np.column_stack([v.astype(np.float64) for v in values]), delimiter=",", fmt=formats)
+    return path
 
 
 def write_summary(path: Path, record: dict[str, Any]) -> Path:

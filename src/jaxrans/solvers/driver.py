@@ -238,7 +238,7 @@ def run_to_steady(
 class TimeMarch:
     """A march in time: ``outputs``, the step's record stacked over the steps
     taken (a pytree of arrays ``(n_steps, ...)``); ``reason``: ``COMPLETED``,
-    ``STOPPED`` (by ``on_block``) or ``NON_FINITE``; times as in
+    ``STOPPED`` (by ``on_block``), ``INTERRUPTED`` (Ctrl-C) or ``NON_FINITE``; times as in
     ``ConvergenceHistory``."""
 
     outputs: Any
@@ -273,6 +273,8 @@ def run_in_time(
     outputs as NumPy arrays ``(block, ...)``; returning true stops the march.
     A non-finite output, or a false ``finite_check(state)``, stops it as
     ``NON_FINITE``; the outputs up to and including that block are kept.
+    Ctrl-C stops it as ``INTERRUPTED`` with the blocks completed (``outputs``
+    ``None`` when there is none).
     """
     if n_steps < 1 or block_steps < 1:
         raise ValueError(f"n_steps and block_steps must be >= 1, got {n_steps} and {block_steps}")
@@ -281,23 +283,29 @@ def run_in_time(
     collected: list[Any] = []
     started = time.perf_counter()
     first_block = float("nan")
-    while taken < n_steps:
-        length = min(block_steps, n_steps - taken)
-        if length not in blocks:
-            blocks[length] = make_block(step, length)
-        state, outputs = blocks[length](state)
-        outputs = jax.tree_util.tree_map(np.asarray, outputs)
-        if not collected:
-            first_block = time.perf_counter() - started
-        collected.append(outputs)
-        taken += length
-        stop = on_block(taken, state, outputs) if on_block is not None else False
-        finite = all(np.all(np.isfinite(leaf)) for leaf in jax.tree_util.tree_leaves(outputs))
-        if not finite or (finite_check is not None and not bool(finite_check(state))):
-            reason = ExitReason.NON_FINITE
-            break
-        if stop and taken < n_steps:
-            reason = ExitReason.STOPPED
-            break
+    try:
+        while taken < n_steps:
+            length = min(block_steps, n_steps - taken)
+            if length not in blocks:
+                blocks[length] = make_block(step, length)
+            advanced, outputs = blocks[length](state)
+            outputs = jax.tree_util.tree_map(np.asarray, outputs)
+            if not collected:
+                first_block = time.perf_counter() - started
+            # State, records and count move together: an interruption leaves all three at the same block.
+            state, taken = advanced, taken + length
+            collected.append(outputs)
+            stop = on_block(taken, state, outputs) if on_block is not None else False
+            finite = all(np.all(np.isfinite(leaf)) for leaf in jax.tree_util.tree_leaves(outputs))
+            if not finite or (finite_check is not None and not bool(finite_check(state))):
+                reason = ExitReason.NON_FINITE
+                break
+            if stop and taken < n_steps:
+                reason = ExitReason.STOPPED
+                break
+    except KeyboardInterrupt:
+        reason = ExitReason.INTERRUPTED
+    if not collected:                    # interrupted in the first block: no step to report
+        return state, TimeMarch(None, reason, 0, time.perf_counter() - started, first_block)
     stacked = jax.tree_util.tree_map(lambda *leaves: np.concatenate(leaves), *collected)
     return state, TimeMarch(stacked, reason, taken, time.perf_counter() - started, first_block)

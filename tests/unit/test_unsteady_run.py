@@ -1,0 +1,131 @@
+"""A time-accurate run end to end, on a grid small enough for the unit suite:
+what it returns, what it writes, and what refuses a case of the other kind."""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from jaxrans import CaseError, run, run_unsteady
+from jaxrans.case import parse_case
+from jaxrans.cli import main
+from jaxrans.io.results import load_result, read_state, read_volume
+from jaxrans.simulation import code_time_step, physical_steps
+from jaxrans.sweep import chains_of, run_sweep
+
+CASE = {"general": {"case_name": "pulse"},
+        "domain": {"grid": "o_grid", "airfoil": "naca0012", "cells_airfoil": 32, "cells_normal": 32,
+                   "wall_spacing": 1e-3, "reference_length": 2.0},
+        "freestream": {"mach": 0.5, "alpha_deg": 2.0}}
+NUMERICAL = {"convective_fluxes": {"limiter": "none"},
+             "time_integration": {"time_model": "implicit_unsteady", "solver": "implicit"},
+             "unsteady": {"time_step": 0.05, "temporal_discretization": "bdf2", "max_steps": 7, "save_interval": 3,
+                          "max_inner_iters": 6},
+             "convergence": {"block_iters": 3}}
+
+
+@pytest.fixture(scope="module")
+def result(tmp_path_factory):
+    case = parse_case(CASE, NUMERICAL, tmp_path_factory.mktemp("case"))
+    seen = []
+    result = run_unsteady(case, progress=lambda step, time, inner, orders, forces: seen.append((step, time, len(inner))))
+    return case, result, seen
+
+
+def test_the_time_step_is_converted_to_the_solver_unit(result) -> None:
+    """Convective units: reference length over the freestream speed, the
+    speed being the Mach number in the solver's units."""
+    case, run_, _ = result
+    assert code_time_step(case) == pytest.approx(0.05 * 2.0 / 0.5)
+    assert np.allclose(run_.time, 0.05 * np.arange(1, 8)) and np.allclose(run_.time_code, 0.2 * np.arange(1, 8))
+
+
+def test_a_run_ends_at_the_first_of_its_two_limits() -> None:
+    def steps(**limits):
+        document = json.loads(json.dumps(NUMERICAL))
+        document["unsteady"].update({"max_steps": None, "save_interval": None, **limits})
+        return physical_steps(parse_case(CASE, document))
+    assert steps(max_physical_time=1.0) == 20 and steps(max_physical_time=1.01) == 21
+    assert steps(max_physical_time=1.0, max_steps=12) == 12 and steps(max_physical_time=0.3, max_steps=12) == 6
+
+
+def test_a_run_records_every_step(result) -> None:
+    _, run_, seen = result
+    assert run_.steps == 7 and run_.march.reason == "completed"
+    assert seen == [(3, pytest.approx(0.15), 3), (6, pytest.approx(0.30), 3), (7, pytest.approx(0.35), 1)]
+    for series in (run_.cl, run_.cd, run_.cm, run_.orders, run_.inner_iters):
+        assert series.shape == (7,) and np.all(np.isfinite(series))
+    assert np.all((run_.inner_iters >= 1) & (run_.inner_iters <= 6))
+    assert run_.cl[-1] == pytest.approx(run_.forces.cl, abs=1e-12)
+    assert run_.U.shape == run_.U_previous.shape and not np.array_equal(run_.U, run_.U_previous)
+
+
+def test_a_run_writes_its_history_and_snapshots(result) -> None:
+    case, run_, _ = result
+    directory = run_.directory
+    assert directory == case.output / "pulse"
+    saved = load_result(directory)
+    assert list(saved.history) == ["Step", "Time_Code", "Time", "Inner_Iterations", "Orders", "CL", "CD", "CM"]
+    assert np.array_equal(saved.history["Step"], np.arange(1, 8))
+    assert np.allclose(saved.history["Time"], run_.time) and np.allclose(saved.history["CL"], run_.cl, atol=1e-11)
+    # Snapshots at steps 3 and 6 (every save_interval), not at the last, shorter block.
+    assert run_.snapshots == (3, 6)
+    assert sorted(p.name for p in directory.glob("volume_t*.cgns")) == ["volume_t0000003.cgns", "volume_t0000006.cgns"]
+    (zone,) = read_volume(directory / "volume_t0000003.cgns")
+    assert {"Density", "VelocityX", "VelocityY", "Pressure", "Mach"} <= set(zone)
+    assert saved.summary["time"]["steps"] == 7 and saved.summary["time"]["snapshots"] == [3, 6]
+    assert saved.summary["resolved"]["unsteady"]["time_step"] == 0.05
+    assert saved.summary["time"]["exit_reason"] == "completed" and len(saved.surface) == 1
+
+
+def test_the_final_state_can_be_restarted_from(result) -> None:
+    """``volume.cgns`` holds the last state to round-off: what ``--restart`` reads."""
+    case, run_, _ = result
+    state = np.asarray(read_state(run_.directory, run_.grid, case.flow.gamma))
+    inside = np.asarray(run_.grid.interior)
+    assert np.allclose(np.where(inside, state, 0.0), np.where(inside, np.asarray(run_.U), 0.0), rtol=1e-12, atol=1e-13)
+
+
+def test_each_kind_of_run_refuses_a_case_of_the_other_kind(result) -> None:
+    case, _, _ = result
+    with pytest.raises(CaseError, match="time-accurate"):
+        run(case)
+    with pytest.raises(CaseError, match="time-accurate"):
+        run_sweep(case, chains_of([0.0, 1.0], [0.5]))
+    with pytest.raises(CaseError, match="is steady"):
+        run_unsteady(parse_case(CASE, {}))
+
+
+def test_the_command_line_marches_a_time_accurate_case(tmp_path, capsys) -> None:
+    (tmp_path / "case.json").write_text(json.dumps(CASE))
+    (tmp_path / "numerical.json").write_text(json.dumps(NUMERICAL))
+    out = tmp_path / "out"
+    assert main([str(tmp_path), "--devices", "2"]) == 2 and "one device" in capsys.readouterr().err
+    assert main([str(tmp_path), "--out", str(out), "--set", "numerical.unsteady.max_steps=3",
+                 "--set", "numerical.unsteady.save_interval=null"]) == 0
+    printed = capsys.readouterr().out
+    assert "bdf2, time step 0.05" in printed and "completed after 3 steps, t = 0.15" in printed
+    assert len(load_result(out).history["Step"]) == 3 and not list(out.glob("volume_t*.cgns"))
+    assert "completed after 3 steps" in (out / "log.txt").read_text()
+    # Restarted from its own result: the march goes on from the written state.
+    again = tmp_path / "again"
+    assert main(["run", str(tmp_path), "--out", str(again), "--restart", str(out),
+                 "--set", "numerical.unsteady.max_steps=3", "--set", "numerical.unsteady.save_interval=null"]) == 0
+    assert f"restart  from {out}" in capsys.readouterr().out
+    first, second = load_result(out).history["CL"], load_result(again).history["CL"]
+    assert abs(second[0] - first[-1]) < abs(first[0] - first[-1])
+
+
+def test_ctrl_c_ends_the_march_and_the_result_is_still_written(tmp_path) -> None:
+    case = parse_case(CASE, NUMERICAL, tmp_path)
+
+    def progress(step, *_):
+        if step == 6:
+            raise KeyboardInterrupt
+
+    run_ = run_unsteady(case, progress=progress)
+    assert run_.march.reason == "interrupted" and run_.steps == 6
+    saved = load_result(run_.directory)
+    assert saved.summary["time"]["exit_reason"] == "interrupted" and len(saved.history["Step"]) == 6

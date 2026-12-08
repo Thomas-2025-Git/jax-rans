@@ -11,7 +11,9 @@ as run are saved in ``summary.json``. ``jaxrans CASE`` is ``jaxrans run CASE``.
 
 ``run --restart RESULT_DIR`` starts from a written result on the same grid
 (more iterations after ``max_iters``, or nearby conditions) instead of the
-freestream. Ctrl-C stops a run and still writes its result (exit
+freestream. A time-accurate case (``time_integration.time_model``:
+``implicit_unsteady``) is marched in time by ``run`` and writes as it goes;
+restarted, its first step is first order. Ctrl-C stops a run and still writes its result (exit
 ``interrupted``).
 
 ``mesh`` builds the grid, reports its patches, bodies and quality, and
@@ -135,8 +137,13 @@ def header(case, grid) -> list[str]:
     lines.append(f"grid     {case.grid_spec.describe(case.directory)}: {len(grid.mesh)} block(s), "
                  f"{grid.cells} cells, {grid.walls.faces.bodies} body(ies)")
     lines.extend("         " + line for line in report.summary().splitlines())
-    lines.append(f"method   {numerics.solver}, flux {numerics.flux}, limiter {numerics.limiter}, "
-                 f"up to {numerics.max_iters} iterations")
+    if case.unsteady is None:
+        lines.append(f"method   {numerics.solver}, flux {numerics.flux}, limiter {numerics.limiter}, "
+                     f"up to {numerics.max_iters} iterations")
+    else:
+        lines.append(f"method   {numerics.solver}, flux {numerics.flux}, limiter {numerics.limiter}; "
+                     f"{case.unsteady.temporal_discretization}, time step {case.unsteady.time_step:g} "
+                     f"(reference length / freestream speed), {case.block_iters} steps a block")
     warnings = list(case.warnings)
     if flow.turbulence and report.wall_spacing[1] == report.wall_spacing[1]:
         y_plus = estimated_y_plus(report.wall_spacing[1], flow.reynolds)
@@ -185,6 +192,9 @@ def _run(args, case, grid, out: Path, console) -> int:
     from .io.monitor import RunLog
     from .simulation import run
 
+    if case.unsteady is not None and args.devices > 1:
+        print("error: a time-accurate case runs on one device; drop --devices", file=sys.stderr)
+        return 2
     devices = jax.devices()[:args.devices] if args.devices > 1 else None
     if devices is not None and len(devices) < args.devices:
         print(f"error: --devices {args.devices}, but only {len(devices)} device(s) visible", file=sys.stderr)
@@ -199,6 +209,8 @@ def _run(args, case, grid, out: Path, console) -> int:
             print(f"error: --restart: {error}", file=sys.stderr)
             return 2
         print(f"restart  from {args.restart}", file=console)
+    if case.unsteady is not None:
+        return _march(args, case, grid, out, console, initial)
     result = run(case, grid, RunLog(out, console=None if args.quiet else console), devices=devices,
                  initial=initial)
     result.write(out, tecplot=args.tecplot)
@@ -217,6 +229,30 @@ def _run(args, case, grid, out: Path, console) -> int:
     if result.history.reason == "interrupted":
         return 130
     return 0 if physical and result.history.reason in ("converged", "settled") else 1
+
+
+def _march(args, case, grid, out: Path, console, initial) -> int:
+    """A time-accurate case: one line per block of steps, the files written as it goes."""
+    from .core.state import first_bad_cell
+    from .simulation import run_unsteady
+
+    def progress(step, time, inner_iters, orders, forces):
+        print(f"{step:8d}  t {time:10.4f}  inner {inner_iters.mean():5.1f} ({orders.mean():5.2f} orders)  "
+              f"{forces.summary().splitlines()[0]}", file=console)
+
+    result = run_unsteady(case, grid, initial=initial, progress=None if args.quiet else progress,
+                          directory=out, tecplot=args.tecplot)
+    print(f"result   {result.summary()}", file=console)
+    for line in result.forces.summary().splitlines():
+        print(f"         {line}", file=console)
+    print(f"written  {out}", file=console)
+    physical, cell = first_bad_cell(result.U, case.flow.gamma, grid.components)
+    if not physical:
+        at = ", ".join(f"{float(c):.4f}" for c in grid.grid.centres[(slice(None),) + cell])
+        print(f"non-physical state, first at cell centre ({at})", file=sys.stderr)
+    if result.march.reason == "interrupted":
+        return 130
+    return 0 if physical and result.march.reason == "completed" else 1
 
 
 def _sweep(args, case, grid, out: Path, console) -> int:
