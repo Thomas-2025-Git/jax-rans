@@ -62,6 +62,23 @@ Breaking: the output files, the command line and the temperature keys changed.
   model), and inviscid against the 2D solution at the in-plane Mach number
   (to 4e-13, converged, transonic). Unswept 2D and 3D results unchanged
   bitwise. New example `rae2822_swept_sa`.
+- **Fixed lift** (contributed by T. Zeinaty) (`freestream.target_cl`, section
+  `fixed_lift` of `numerical.json`: `lift_slope`, `update_interval`,
+  `max_step_deg`): the run finds the incidence of a target lift coefficient,
+  `alpha_deg` being the first one. `update_interval` defaults to 25 with the
+  implicit solver, 500 with the explicit one. Every `update_interval` iterations the
+  incidence moves by the lift error over the slope, smoothly bounded
+  (`tanh`), inside the compiled step: incidence, target and counter are
+  traced, so the step maps over a batch of targets with `jax.vmap` and is
+  differentiable in them. The result, `summary.json` (`fixed_lift` record)
+  and the command line give the incidence found; grid sequencing passes it
+  from grid to grid. Inviscid NACA 0012, 32x32 O-grid, Mach 0.5, target 0.3:
+  CL within 1e-10 of the target at 2.2014886 deg in 700 implicit
+  iterations, the forces of a plain run at that incidence to 7e-11; the
+  step costs no more than a plain one. A target out of reach stops the run
+  once the incidence passes 30 deg, with the new exit `target_not_reached`
+  (result written, exit status 1). Not with `jaxrans sweep` or several
+  devices. Runs without `target_cl` unchanged (the same code path).
 - Validation reduced to six main cases (flat plate, NACA 0012 at 10 deg, RAE 2822
   case 6, the 30P30N on JAXA's and on the generated grid, ONERA M6), with one
   page of results, `validation/README.md`. The gallery and `validation/report.py`

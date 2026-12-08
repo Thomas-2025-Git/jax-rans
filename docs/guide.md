@@ -109,6 +109,9 @@ upper surface, by the shock.)
 | `CL`, `CD`, `CM` | the force coefficients now |
 
 A sweep prints the same lines, each starting with its point (`M0.7290_a+2.00`).
+A run at a target lift ([fixed lift](case-setup.md#fixed-lift)) prints the
+incidence it found after the forces:
+`alpha = +2.201489 deg for CL 0.3 (from 0 deg), CL - target = -1.2e-10`.
 Everything printed also goes to `log.txt`, and every iteration to
 `history.csv` ([outputs](outputs.md)).
 
@@ -124,6 +127,7 @@ At the first of:
 | `stalled` | a whole block of iterations changed nothing (every step rejected) |
 | `non_finite` | the solution blew up |
 | `interrupted` | Ctrl-C (the result is still written) |
+| `target_not_reached` | a [fixed-lift](case-setup.md#fixed-lift) run's incidence passed 30 deg: no incidence gives the target lift (the result is still written) |
 
 [Good practice](good-practice.md) says how to judge a run.
 

@@ -85,6 +85,53 @@ Reynolds number, temperature, speed of sound and velocity, and, with a
 length unit, pressure, density and viscosity. It warns about temperatures
 outside 150 to 400 K and unusual Reynolds numbers.
 
+### Fixed lift
+
+To run at a lift coefficient instead of an incidence, give
+`freestream.target_cl`. `alpha_deg` is then the incidence the run starts
+from. Every `update_interval` iterations the incidence moves by the lift
+error over `lift_slope`, at most `max_step_deg` at a time (a smooth bound):
+
+```json
+"freestream": {"mach": 0.5, "alpha_deg": 0.0, "target_cl": 0.3}
+```
+
+with, in `numerical.json` (the defaults shown; `update_interval` 25 is the
+implicit solver's, 500 the explicit one's):
+
+```json
+"fixed_lift": {"lift_slope": 0.1, "update_interval": 25, "max_step_deg": 0.5}
+```
+
+`lift_slope` is dCL/dalpha per degree. It need not be exact: any value of
+the right sign above half the true slope converges, only slower.
+`update_interval` must give the flow time to follow the new incidence,
+which is why its default depends on the solver.
+
+- **Implicit solver** (the default for viscous cases): 25 works. Inviscid
+  NACA 0012, 32 x 32 O-grid, Mach 0.5, target 0.3 from 0 deg: the run
+  finds 2.20149 deg and converges in 700 iterations, CL within 1e-10 of
+  the target. CL stays within 1e-6 from iteration 402. A plain run at
+  2.20149 deg gets there at iteration 265, with the same CL and CD to 1e-10.
+- **Explicit solver**: the flow responds far more slowly, hence 500. On the
+  same case, after 20000 iterations, 25 still cycles between 1 and 4 deg
+  (CL 0 to 0.62) and 100 between 2.0 and 2.4 deg (CL 0.24 to 0.37). With
+  500, CL is within 1e-6 from iteration 12285, as early as a plain run at
+  the final incidence (12331).
+
+The result is at the incidence found: `summary.json` has `flow.alpha_deg`
+and a `fixed_lift` record (target, incidence found and started from, CL
+error left, the settings), and `jaxrans run` prints the incidence after the
+forces. With grid sequencing each grid starts from the incidence the
+coarser one found. The residual peak includes the jumps after each
+correction, so `tol` is relative to a larger peak than in a plain run.
+A target no incidence gives (CL 5 on an airfoil) stops the run as
+`target_not_reached` once the incidence passes 30 deg either way; the
+result is written at the last incidence and `jaxrans run` exits 1.
+Not implemented: `jaxrans sweep` and `--devices` with more than one
+device. A restart (`--restart`) starts again from `alpha_deg`: set it to
+the incidence found.
+
 ### `material_properties`: the gas
 
 | key | default | meaning |

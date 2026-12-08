@@ -53,6 +53,47 @@ each choice, grouped by module.
   is in equilibrium), so normalising by it reports a residual that appears
   to grow through the transient.
 
+## solvers/fixed_lift.py (fixed lift)
+
+- **The incidence is corrected in the compiled step, by a fixed slope with
+  a smooth bound.** Every `update_interval` iterations, `alpha += s
+  tanh(((CL_target - CL) / a) / s)`; the incidence, the target and the
+  counter are traced values of the step's state, so one step maps over a
+  batch of targets (`jax.vmap`) and differentiates in all three. On the
+  inviscid NACA 0012, 32x32 O-grid, Mach 0.5, target 0.3 from 0 deg,
+  implicit, the run converges in 700 iterations at 2.2014886 deg, CL within
+  1e-6 of the target from iteration 402 (302 from 2 deg); a plain run at
+  that incidence gets there at 265, the forces equal to 7e-11. The price is
+  about 1.5x the iterations of a run at a known incidence; a step costs the
+  same (implicit 19.6-20.6 ms on 32x32, 293-300 ms on 128x128, either way,
+  one node of pando, 8 cores). Rejected: an update on the host between
+  blocks, which ties the update to `block_iters`, costs a transfer per
+  update and cannot be vmapped; and Newton on the exact dCL/dalpha from
+  `sensitivity`, one linear solve (about 1100 iterations on SA, below)
+  per update, on a field that has not converged yet. The idea of correcting
+  the incidence in the pseudo-time loop is SU2's fixed-CL mode (Economon
+  et al., AIAA J. 54 (2016)).
+- **`update_interval` belongs to the solver.** The flow must follow one
+  correction before the next. The explicit path moves the lift too slowly
+  for 25: on the case above, after 20000 iterations, 25 still cycles
+  between 1 and 4 deg (CL 0 to 0.62), 100 between 2.0 and 2.4 deg. With
+  500 CL is within 1e-6 from iteration 12285, against 12331 for a plain
+  run at the final incidence; the residual reaches 1e-13 at 21771 against
+  17633. So the default is per solver (`core.config.FIXED_LIFT_INTERVALS`):
+  25 implicit, 500 explicit; one value for both would never converge on
+  the explicit path.
+- **A target out of reach stops at 30 deg.** Without a limit the incidence
+  keeps moving by up to `max_step_deg` per correction, and the run fails
+  only when its result is built (`FlowConditions` refuses more than 90
+  deg). The test is on the host between blocks: one scalar transfer per
+  block, nothing in the compiled step, and the result is written at the
+  last incidence with the exit `target_not_reached`. 30 deg is past the
+  stall of any airfoil where a lift target means something.
+- **The residual peak includes the corrections.** Each correction turns
+  the far-field flow and the residual jumps there: the fixed-lift run's
+  peak is 80 times the plain run's (2.2e-2 against 2.8e-4), so `tol` is
+  looser in absolute terms. Both runs above still end near 1e-14.
+
 ## core/config.py
 
 - **float64 only.** A float32 path existed and was removed. The 5.9x
