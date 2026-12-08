@@ -76,6 +76,50 @@ def test_an_unimplemented_option_is_an_error(where, section, key, value) -> None
         parse_case(case, numerical)
 
 
+def test_a_target_lift_makes_a_fixed_lift_case() -> None:
+    case, numerical = minimal()
+    assert parse_case(case, numerical).fixed_lift is None
+    case["freestream"].update(alpha_deg=1.0, target_cl=0.4)
+    numerical["fixed_lift"] = {"update_interval": 10, "notes": "every 10 iterations"}
+    parsed = parse_case(case, numerical)
+    assert parsed.flow.alpha_deg == 1.0
+    assert (parsed.fixed_lift.target_cl, parsed.fixed_lift.lift_slope, parsed.fixed_lift.update_interval,
+            parsed.fixed_lift.max_step_deg) == (0.4, 0.1, 10, 0.5)
+
+
+@pytest.mark.parametrize("solver, interval", [("implicit", 25), ("explicit", 500)])
+def test_the_update_interval_defaults_to_the_solvers(solver, interval) -> None:
+    """The explicit path moves the lift too slowly for 25 (docs/dev/notes.md)."""
+    case, numerical = minimal()
+    case["freestream"]["target_cl"] = 0.3
+    numerical["time_integration"] = {"solver": solver}
+    assert parse_case(case, numerical).fixed_lift.update_interval == interval
+    numerical["fixed_lift"] = {"update_interval": 40}
+    assert parse_case(case, numerical).fixed_lift.update_interval == 40
+
+
+def test_fixed_lift_settings_without_a_target_are_an_error() -> None:
+    case, numerical = minimal()
+    numerical["fixed_lift"] = {"lift_slope": 0.11}
+    with pytest.raises(CaseError, match="'fixed_lift' given without 'freestream.target_cl'"):
+        parse_case(case, numerical)
+
+
+@pytest.mark.parametrize("key, value, message", [
+    ("lift_slope", 0.0, "lift_slope must be finite and nonzero"),
+    ("update_interval", 0, "update_interval must be >= 1"),
+    ("update_interval", 2.5, "update_interval' must be an integer"),
+    ("max_step_deg", 0.0, "max_step_deg must be positive"),
+    ("max_step_deg", -0.5, "max_step_deg must be positive"),
+])
+def test_fixed_lift_settings_are_checked(key, value, message) -> None:
+    case, numerical = minimal()
+    case["freestream"]["target_cl"] = 0.3
+    numerical["fixed_lift"] = {key: value}
+    with pytest.raises(CaseError, match=message):
+        parse_case(case, numerical)
+
+
 def test_viscous_material_properties_are_checked() -> None:
     case, numerical = minimal()
     case["material_properties"] = {"prandtl_number": 0.72}

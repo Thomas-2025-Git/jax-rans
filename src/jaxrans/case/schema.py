@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import constants
-from ..core.config import TURBULENCE_MODELS, ImplicitConfig, NumericsConfig
+from ..core.config import TURBULENCE_MODELS, FixedLiftConfig, ImplicitConfig, NumericsConfig
 from ..mesh.assemble import FORMATS
 from ..mesh.block import CONDITION_KINDS
 from ..mesh.generate import Spacing
@@ -63,7 +63,7 @@ def _sorted(registry) -> tuple[str, ...]:
     return tuple(sorted(registry))
 
 
-_N, _I = NumericsConfig, ImplicitConfig
+_N, _I, _L = NumericsConfig, ImplicitConfig, FixedLiftConfig
 
 CASE: dict[str, tuple[Key, ...]] = {
     "general": (
@@ -136,6 +136,9 @@ CASE: dict[str, tuple[Key, ...]] = {
     "freestream": (
         Key("mach", "number", REQUIRED, "subsonic (swept: in the plane of the grid)"),
         Key("alpha_deg", "number", 0.0, "incidence, degrees (streamwise when swept)"),
+        Key("target_cl", "number|null", None, "run at this lift coefficient: the incidence is corrected "
+            "during the run until CL meets it, `alpha_deg` being the first incidence; settings in "
+            "`numerical.json`'s `fixed_lift`; `null`: the incidence `alpha_deg` (docs/case-setup.md)"),
         Key("sweep_deg", "number|null", None, "2D grids: sweep of an infinite swept wing (2.5D), degrees, "
             "the spanwise velocity M cos(alpha) sin(sweep); `null` is plain 2D (docs/swept.md)"),
         Key("reynolds", "number|null", None, "Reynolds number per unit length of the grid (per chord for a "
@@ -196,6 +199,15 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
         Key("krylov_success", "number", _I.krylov_success, "linear residual reduction for the CFL to grow"),
         Key("max_relative_update", "number|null", _I.max_relative_update, "bound on a step's relative change "
             "of density, pressure and nu~ (0.2 for SA at incidence)"),
+    ),
+    "fixed_lift": (
+        Key("lift_slope", "number", _L.lift_slope, "with `freestream.target_cl`: dCL/dalpha per degree "
+            "assumed by the correction (the incidence moves by the lift error over it); not zero"),
+        Key("update_interval", "integer|null", None, "with `freestream.target_cl`: iterations "
+            "between two corrections of the incidence; the flow must follow one before the next",
+            default_text="`25` with the implicit solver, `500` with the explicit one"),
+        Key("max_step_deg", "number", _L.max_step_deg, "with `freestream.target_cl`: bound on one "
+            "correction, degrees (a smooth one, `tanh`)"),
     ),
     "convergence": (
         Key("max_iters", "integer", _N.max_iters, "iteration ceiling"),

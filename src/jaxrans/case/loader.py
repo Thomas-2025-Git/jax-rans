@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 from ..core import constants
-from ..core.config import FlowConditions, ImplicitConfig, NumericsConfig
+from ..core.config import FIXED_LIFT_INTERVALS, FixedLiftConfig, FlowConditions, ImplicitConfig, NumericsConfig
 from ..geometry.elements import ROLES
 from ..mesh.atlas import Atlas, build_atlas, lift_atlas
 from ..mesh.coarsen import coarsen as coarsen_mesh
@@ -55,6 +55,9 @@ class Case:
     """The freestream in physical units (case/freestream.py)."""
     warnings: tuple[str, ...] = ()
     """Inputs worth a second look (implausible values)."""
+    fixed_lift: FixedLiftConfig | None = None
+    """A run at a target lift (``freestream.target_cl``), ``flow.alpha_deg``
+    its first incidence; ``None``: at the incidence ``flow.alpha_deg``."""
 
     def grid(self, coarsen: int = 0) -> Atlas:
         """The grid, every patch given its condition, packed for the solver;
@@ -181,6 +184,26 @@ def _check_elements(elements: list, kind: str, file: str | None) -> None:
 RENAMED = {("freestream", "temperature"): "freestream.temperature_K, in kelvin (Rankine / 1.8)",
            ("material_properties", "sutherland_temperature"):
                "material_properties.sutherland_temperature_K, in kelvin (Rankine / 1.8; air: 110.4)"}
+
+
+def _fixed_lift(case_doc: dict, numerical_doc: dict, solver: str) -> FixedLiftConfig | None:
+    """``freestream.target_cl`` (type-checked by ``_flow``) with the
+    ``fixed_lift`` settings, the update interval by default the ``solver``'s;
+    ``None`` without a target, where the settings section is refused."""
+    target = case_doc["freestream"].get("target_cl")
+    given = "fixed_lift" in numerical_doc
+    settings = _values(_section(numerical_doc, NUMERICAL_FILE, "fixed_lift"), NUMERICAL_FILE, "fixed_lift")
+    if target is None:
+        if given:
+            raise CaseError("'fixed_lift' given without 'freestream.target_cl' (the lift to run at)")
+        return None
+    interval = settings["update_interval"]
+    try:
+        return FixedLiftConfig(target_cl=float(target), lift_slope=float(settings["lift_slope"]),
+                               update_interval=FIXED_LIFT_INTERVALS[solver] if interval is None else interval,
+                               max_step_deg=float(settings["max_step_deg"]))
+    except ValueError as error:
+        raise CaseError(f"'fixed_lift': {error}") from None
 
 
 def _flow(case_doc: dict) -> tuple[FlowConditions, Freestream, list[str]]:
@@ -316,6 +339,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         far_field=far_field,
     )
     rk_scheme = stepping["rk_scheme"]
+    fixed_lift = _fixed_lift(case_doc, numerical_doc, numerics.solver)
     block_iters = convergence["block_iters"] or (200 if numerics.solver == "explicit" else 20)
     if block_iters < 1:
         raise CaseError(f"'convergence.block_iters' must be >= 1, got {block_iters}")
@@ -340,6 +364,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         raw={"case": case_doc, "numerical": numerical_doc},
         freestream=freestream,
         warnings=tuple(warnings),
+        fixed_lift=fixed_lift,
     )
 
 

@@ -68,6 +68,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 |---|---|---|---|
 | `mach` | number | required | subsonic (swept: in the plane of the grid) |
 | `alpha_deg` | number | `0.0` | incidence, degrees (streamwise when swept) |
+| `target_cl` | number or null | `null` | run at this lift coefficient: the incidence is corrected during the run until CL meets it, `alpha_deg` being the first incidence; settings in `numerical.json`'s `fixed_lift`; `null`: the incidence `alpha_deg` (docs/case-setup.md) |
 | `sweep_deg` | number or null | `null` | 2D grids: sweep of an infinite swept wing (2.5D), degrees, the spanwise velocity M cos(alpha) sin(sweep); `null` is plain 2D (docs/swept.md) |
 | `reynolds` | number or null | `null` | Reynolds number per unit length of the grid (per chord for a grid of unit chord); give it, or `altitude_m`, or `pressure_Pa`; none of the three: inviscid |
 | `temperature_K` | number or null | 288.15 with `reynolds` | static temperature, kelvin; with `reynolds` (default 288.15) or `pressure_Pa` |
@@ -125,6 +126,14 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `krylov_restarts` | integer | `2` | GMRES restarts |
 | `krylov_success` | number | `0.5` | linear residual reduction for the CFL to grow |
 | `max_relative_update` | number or null | `null` | bound on a step's relative change of density, pressure and nu~ (0.2 for SA at incidence) |
+
+### `fixed_lift`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `lift_slope` | number | `0.1` | with `freestream.target_cl`: dCL/dalpha per degree assumed by the correction (the incidence moves by the lift error over it); not zero |
+| `update_interval` | integer or null | `25` with the implicit solver, `500` with the explicit one | with `freestream.target_cl`: iterations between two corrections of the incidence; the flow must follow one before the next |
+| `max_step_deg` | number | `0.5` | with `freestream.target_cl`: bound on one correction, degrees (a smooth one, `tanh`) |
 
 ### `convergence`
 

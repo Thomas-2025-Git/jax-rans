@@ -157,6 +157,39 @@ class NumericsConfig:
         return np.dtype("float64")
 
 
+FIXED_LIFT_INTERVALS: dict[str, int] = {"implicit": 25, "explicit": 500}
+"""Default ``FixedLiftConfig.update_interval`` per pseudo-time path: the flow
+must follow one correction before the next. Inviscid NACA 0012, 32x32, Mach
+0.5: the implicit path converges with 25; the explicit one still cycles
+between 1 and 4 deg after 20000 iterations with 25, and converges with 500
+(docs/dev/notes.md)."""
+
+
+@dataclass(frozen=True)
+class FixedLiftConfig:
+    """A run at a target lift: the incidence is corrected every
+    ``update_interval`` iterations by the lift error over ``lift_slope``
+    (dCL/dalpha, per degree), each correction bounded by ``max_step_deg``
+    (solvers/fixed_lift.py). ``target_cl`` is where a run's traced target
+    starts; a batch varies that array, not this config. The case loader
+    sets ``update_interval`` per solver (``FIXED_LIFT_INTERVALS``)."""
+
+    target_cl: float
+    lift_slope: float = 0.1
+    update_interval: int = 25
+    max_step_deg: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.target_cl):
+            raise ValueError(f"target_cl must be finite, got {self.target_cl}")
+        if not (np.isfinite(self.lift_slope) and self.lift_slope != 0.0):
+            raise ValueError(f"lift_slope must be finite and nonzero, got {self.lift_slope}")
+        if isinstance(self.update_interval, bool) or self.update_interval < 1:
+            raise ValueError(f"update_interval must be >= 1, got {self.update_interval}")
+        if not (np.isfinite(self.max_step_deg) and self.max_step_deg > 0.0):
+            raise ValueError(f"max_step_deg must be positive, got {self.max_step_deg}")
+
+
 @dataclass(frozen=True)
 class ImplicitConfig:
     """Pseudo-transient Newton-Krylov settings (solvers/implicit.py; meanings in

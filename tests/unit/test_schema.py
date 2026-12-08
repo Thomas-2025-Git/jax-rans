@@ -9,7 +9,7 @@ import pytest
 from jaxrans.case import CaseError, parse_case
 from jaxrans.case.domain import GridSpec
 from jaxrans.case.schema import CONDITIONS_HELP, FAR_FIELD_MODELS, REFERENCE, REQUIRED, Key, keys, reference
-from jaxrans.core.config import ImplicitConfig
+from jaxrans.core.config import FixedLiftConfig, ImplicitConfig
 from jaxrans.mesh.block import CONDITION_KINDS
 from jaxrans.numerics.boundary import FAR_FIELDS
 
@@ -29,6 +29,17 @@ def test_the_schema_has_the_fields_and_defaults_of_its_config(section, cls) -> N
             assert key.default == (list(f.default) if isinstance(f.default, tuple) else f.default), f.name
 
 
+def test_the_fixed_lift_section_has_the_settings_of_its_config() -> None:
+    """``fixed_lift`` holds every field but the target, which is ``freestream.target_cl``."""
+    declared = keys("numerical.json", "fixed_lift")
+    assert set(declared) == {f.name for f in fields(FixedLiftConfig)} - {"target_cl"}
+    for f in fields(FixedLiftConfig):
+        if f.name in declared and f.name != "update_interval":      # per solver: the loader's
+            assert declared[f.name].default == f.default, f.name
+    assert declared["update_interval"].default is None
+    assert keys("case.json", "freestream")["target_cl"].default is None
+
+
 def test_every_condition_and_far_field_model_is_documented_and_implemented() -> None:
     assert set(CONDITIONS_HELP) == set(CONDITION_KINDS)
     assert set(FAR_FIELD_MODELS.values()) <= set(FAR_FIELDS)
@@ -45,6 +56,7 @@ def case(**freestream):
     ({"mach": "0.5"}, "freestream.mach' must be a number"),
     ({"alpha_deg": True}, "freestream.alpha_deg' must be a number"),
     ({"mach": None}, "freestream.mach' may not be null"),
+    ({"target_cl": "0.3"}, "freestream.target_cl' must be a number"),
 ])
 def test_a_value_of_the_wrong_type_is_refused_by_its_path(freestream, message) -> None:
     with pytest.raises(CaseError, match=message):
