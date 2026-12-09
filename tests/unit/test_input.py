@@ -289,3 +289,45 @@ def test_a_steady_case_refuses_the_unsteady_section() -> None:
     case, _ = minimal()
     with pytest.raises(CaseError, match="unsteady.time_step"):
         parse_case(case, {"unsteady": {"time_step": 0.1}})
+
+
+# --- Prescribed motion -----------------------------------------------------------------
+
+
+def test_a_pitching_case_parses_into_its_motion() -> None:
+    case, document = unsteady()
+    case["motion"] = {"type": "pitch_plunge", "pitch_mean_deg": 0.016, "pitch_amplitude_deg": 2.51,
+                      "reduced_frequency": 0.0814, "pivot": [0.25, 0.0]}
+    motion = parse_case(case, document).motion
+    assert motion.moves and motion.pivot == (0.25, 0.0) and motion.reduced_frequency == 0.0814
+    assert not parse_case(*minimal()).motion.moves
+
+
+@pytest.mark.parametrize("motion, message", [
+    ({"type": "flap"}, "motion.type"),
+    ({"type": "pitch_plunge", "pivot": ["a", 0.0]}, "motion.pivot"),
+    ({"type": "pitch_plunge", "pivot": [0.25]}, "pivot"),
+    ({"type": "pitch_plunge", "reduced_frequency": -1.0}, "reduced_frequency"),
+    ({"type": "pitch_plunge", "amplitude": 1.0}, "motion.amplitude"),
+])
+def test_a_motion_refuses_what_cannot_be_run(motion, message) -> None:
+    case, document = unsteady()
+    case["motion"] = motion
+    with pytest.raises(CaseError, match=message):
+        parse_case(case, document)
+
+
+def test_a_moving_grid_needs_a_time_accurate_case() -> None:
+    case, numerical = minimal()
+    case["motion"] = {"type": "pitch_plunge", "pitch_amplitude_deg": 1.0, "reduced_frequency": 0.1}
+    with pytest.raises(CaseError, match="implicit_unsteady"):
+        parse_case(case, numerical)
+
+
+def test_runs_refuse_a_motion_they_do_not_apply_yet() -> None:
+    from jaxrans.simulation import make_time_stepper
+
+    case, document = unsteady()
+    case["motion"] = {"type": "pitch_plunge", "pitch_amplitude_deg": 1.0, "reduced_frequency": 0.1}
+    with pytest.raises(NotImplementedError, match="motion"):
+        make_time_stepper(parse_case(case, document), None)

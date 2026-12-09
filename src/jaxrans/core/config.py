@@ -215,6 +215,47 @@ class ImplicitConfig:
             )
 
 
+MOTION_TYPES: tuple[str, ...] = ("none", "pitch_plunge")
+"""Prescribed motions of the grid (mesh/motion.py, ``MOTIONS``)."""
+
+
+@dataclass(frozen=True)
+class MotionConfig:
+    """A prescribed rigid motion of the body and its grid (mesh/motion.py;
+    meanings in ``docs/case_reference.md``, the design in
+    ``docs/dev/notes.md``). Angles in degrees, ``plunge_amplitude`` in grid
+    units, ``reduced_frequency`` ``k = omega L / (2 U_inf)`` with ``L`` the
+    reference length, ``pivot`` ``(x, y)`` or ``(x, y, z)``. The solver's
+    traced parameters are ``mesh.motion.motion_params`` of this."""
+
+    type: str = "none"
+    pitch_mean_deg: float = 0.0
+    pitch_amplitude_deg: float = 0.0
+    plunge_amplitude: float = 0.0
+    reduced_frequency: float = 0.0
+    pivot: tuple[float, ...] = (0.25, 0.0, 0.0)
+    phase_deg: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.type not in MOTION_TYPES:
+            raise ValueError(f"motion type must be one of {MOTION_TYPES}, got {self.type!r}")
+        values = (self.pitch_mean_deg, self.pitch_amplitude_deg, self.plunge_amplitude,
+                  self.reduced_frequency, self.phase_deg, *self.pivot)
+        if not all(np.isfinite(values)):
+            raise ValueError(f"motion values must be finite, got {values}")
+        if len(self.pivot) not in (2, 3):
+            raise ValueError(f"pivot is [x, y] or [x, y, z], got {list(self.pivot)}")
+        if self.reduced_frequency < 0.0:
+            raise ValueError(f"reduced_frequency must be >= 0, got {self.reduced_frequency}")
+        if abs(self.pitch_mean_deg) + abs(self.pitch_amplitude_deg) > 90.0:
+            raise ValueError("pitch_mean_deg and pitch_amplitude_deg reach beyond 90 deg")
+
+    @property
+    def moves(self) -> bool:
+        """The grid moves (a type other than ``none``)."""
+        return self.type != "none"
+
+
 TIME_MODELS: tuple[str, ...] = ("steady", "implicit_unsteady")
 """What the run computes: the steady state, or the flow in time by dual time
 stepping (solvers/unsteady.py)."""

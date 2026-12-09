@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 
 from ..core import constants
-from ..core.config import FlowConditions, ImplicitConfig, NumericsConfig, UnsteadyConfig
+from ..core.config import FlowConditions, ImplicitConfig, MotionConfig, NumericsConfig, UnsteadyConfig
 from ..geometry.elements import ROLES
 from ..mesh.atlas import Atlas, build_atlas, lift_atlas
 from ..mesh.coarsen import coarsen as coarsen_mesh
@@ -37,7 +37,8 @@ class CaseError(ValueError):
 class Case:
     """One case, resolved. ``conditions``: those the case names (patch -> kind);
     ``raw``: the two documents after overrides, saved with every result;
-    ``unsteady``: the time-accurate run's settings, ``None`` for a steady case."""
+    ``unsteady``: the time-accurate run's settings, ``None`` for a steady case;
+    ``motion``: the grid's prescribed motion (type ``none``: it does not move)."""
 
     name: str
     description: str
@@ -57,6 +58,7 @@ class Case:
     warnings: tuple[str, ...] = ()
     """Inputs worth a second look (implausible values)."""
     unsteady: UnsteadyConfig | None = None
+    motion: MotionConfig = MotionConfig()
 
     def grid(self, coarsen: int = 0) -> Atlas:
         """The grid, every patch given its condition, packed for the solver;
@@ -329,6 +331,21 @@ def _unsteady(numerical_doc: dict, stepping: dict, numerics: NumericsConfig, blo
     return config
 
 
+def _motion(case_doc: dict, unsteady: UnsteadyConfig | None) -> MotionConfig:
+    """The ``motion`` section; a moving grid needs a time-accurate run."""
+    values = _values(_section(case_doc, CASE_FILE, "motion"), CASE_FILE, "motion")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values["pivot"]):
+        raise CaseError(f"'motion.pivot' must be a list of numbers, got {values['pivot']!r}")
+    try:
+        config = MotionConfig(**{**values, "pivot": tuple(float(v) for v in values["pivot"])})
+    except ValueError as error:
+        raise CaseError(f"'motion': {error}") from None
+    if config.moves and unsteady is None:
+        raise CaseError(f"'motion.type' = {config.type!r} needs 'time_integration.time_model' = "
+                        "'implicit_unsteady' (numerical.json)")
+    return config
+
+
 def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path(".")) -> Case:
     """A ``Case`` from the two documents; ``CaseError`` names the offending key
     (value ranges: ``ValueError`` from the configs)."""
@@ -364,6 +381,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
     if convergence["grid_sequencing"] < 0:
         raise CaseError(f"'convergence.grid_sequencing' must be >= 0, got {convergence['grid_sequencing']}")
     unsteady = _unsteady(numerical_doc, stepping, numerics, block_iters)
+    motion = _motion(case_doc, unsteady)
 
     directory = Path(directory)
     output = Path(general["save_path"])
@@ -381,6 +399,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         directory=directory,
         sequencing=convergence["grid_sequencing"],
         unsteady=unsteady,
+        motion=motion,
         raw={"case": case_doc, "numerical": numerical_doc},
         freestream=freestream,
         warnings=tuple(warnings),

@@ -75,6 +75,18 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `pressure_Pa` | number or null | `null` | static pressure; needs `temperature_K` and `length_unit_m` |
 | `length_unit_m` | number or null | `null` | metres per grid unit (the chord in metres for a grid of unit chord): sets the Reynolds number with `altitude_m` or `pressure_Pa` |
 
+### `motion`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `type` | string | `none` | prescribed rigid motion of the body and its grid; `pitch_plunge`: theta = `pitch_mean_deg` + `pitch_amplitude_deg` sin(omega t + `phase_deg`), h = `plunge_amplitude` sin(omega t); needs `time_model` `implicit_unsteady`. Parsed and checked; not yet applied by runs (docs/dev/notes.md); one of `none`, `pitch_plunge` |
+| `pitch_mean_deg` | number | `0.0` | mean pitch, degrees, nose up, on top of `freestream.alpha_deg` |
+| `pitch_amplitude_deg` | number | `0.0` | pitch amplitude, degrees |
+| `plunge_amplitude` | number | `0.0` | plunge amplitude, grid length units, positive up (y in 2D, z in 3D) |
+| `reduced_frequency` | number | `0.0` | k = omega L / (2 U_inf), L `domain.reference_length` |
+| `pivot` | list | `[0.25, 0.0, 0.0]` | point the body pitches about, `[x, y]` or `[x, y, z]`, in the grid's position at rest; about the spanwise axis (z in 2D, y in 3D) |
+| `phase_deg` | number | `0.0` | phase of the pitch ahead of the plunge, degrees |
+
 ### `material_properties`
 
 | key | type | default | meaning |

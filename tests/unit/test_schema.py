@@ -9,7 +9,7 @@ import pytest
 from jaxrans.case import CaseError, parse_case
 from jaxrans.case.domain import GridSpec
 from jaxrans.case.schema import CONDITIONS_HELP, FAR_FIELD_MODELS, REFERENCE, REQUIRED, Key, keys, reference
-from jaxrans.core.config import ImplicitConfig, UnsteadyConfig
+from jaxrans.core.config import ImplicitConfig, MotionConfig, UnsteadyConfig
 from jaxrans.mesh.block import CONDITION_KINDS
 from jaxrans.numerics.boundary import FAR_FIELDS
 
@@ -19,9 +19,9 @@ def test_the_reference_page_is_generated_from_the_schema() -> None:
 
 
 @pytest.mark.parametrize("section, cls", [("domain", GridSpec), ("implicit", ImplicitConfig),
-                                          ("unsteady", UnsteadyConfig)])
+                                          ("unsteady", UnsteadyConfig), ("motion", MotionConfig)])
 def test_the_schema_has_the_fields_and_defaults_of_its_config(section, cls) -> None:
-    file = "case.json" if section == "domain" else "numerical.json"
+    file = "case.json" if section in ("domain", "motion") else "numerical.json"
     declared = keys(file, section)
     assert set(declared) == {f.name for f in fields(cls)}
     for f in fields(cls):

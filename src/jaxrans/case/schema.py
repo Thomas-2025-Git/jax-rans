@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from ..core import constants
-from ..core.config import TIME_MODELS, TURBULENCE_MODELS, ImplicitConfig, NumericsConfig, UnsteadyConfig
+from ..core.config import (
+    MOTION_TYPES, TIME_MODELS, TURBULENCE_MODELS, ImplicitConfig, MotionConfig, NumericsConfig, UnsteadyConfig,
+)
 from ..mesh.assemble import FORMATS
 from ..mesh.block import CONDITION_KINDS
 from ..mesh.generate import Spacing
@@ -64,7 +66,7 @@ def _sorted(registry) -> tuple[str, ...]:
     return tuple(sorted(registry))
 
 
-_N, _I, _U = NumericsConfig, ImplicitConfig, UnsteadyConfig
+_N, _I, _U, _M = NumericsConfig, ImplicitConfig, UnsteadyConfig, MotionConfig
 
 CASE: dict[str, tuple[Key, ...]] = {
     "general": (
@@ -148,6 +150,22 @@ CASE: dict[str, tuple[Key, ...]] = {
         Key("pressure_Pa", "number|null", None, "static pressure; needs `temperature_K` and `length_unit_m`"),
         Key("length_unit_m", "number|null", None, "metres per grid unit (the chord in metres for a grid of "
             "unit chord): sets the Reynolds number with `altitude_m` or `pressure_Pa`"),
+    ),
+    "motion": (
+        Key("type", "string", _M.type, "prescribed rigid motion of the body and its grid; `pitch_plunge`: "
+            "theta = `pitch_mean_deg` + `pitch_amplitude_deg` sin(omega t + `phase_deg`), h = "
+            "`plunge_amplitude` sin(omega t); needs `time_model` `implicit_unsteady`. Parsed and checked; "
+            "not yet applied by runs (docs/dev/notes.md)", choices=MOTION_TYPES),
+        Key("pitch_mean_deg", "number", _M.pitch_mean_deg, "mean pitch, degrees, nose up, on top of "
+            "`freestream.alpha_deg`"),
+        Key("pitch_amplitude_deg", "number", _M.pitch_amplitude_deg, "pitch amplitude, degrees"),
+        Key("plunge_amplitude", "number", _M.plunge_amplitude, "plunge amplitude, grid length units, "
+            "positive up (y in 2D, z in 3D)"),
+        Key("reduced_frequency", "number", _M.reduced_frequency, "k = omega L / (2 U_inf), L "
+            "`domain.reference_length`"),
+        Key("pivot", "list", list(_M.pivot), "point the body pitches about, `[x, y]` or `[x, y, z]`, in "
+            "the grid's position at rest; about the spanwise axis (z in 2D, y in 3D)"),
+        Key("phase_deg", "number", _M.phase_deg, "phase of the pitch ahead of the plunge, degrees"),
     ),
     "material_properties": (
         Key("specific_heat_ratio", "number", constants.GAMMA_AIR, ""),

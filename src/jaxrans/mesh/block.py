@@ -222,8 +222,10 @@ def sides_shape(sides) -> tuple[int, ...]:
     return tuple(sides.shape) if hasattr(sides, "shape") else (sides.ni, sides.nj)
 
 
-def metrics(nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, ...]]:
-    """``(centres, volumes, face area vectors)`` from nodes ``(d, ...)``.
+def metrics(nodes: np.ndarray, xp=np) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray, ...]]:
+    """``(centres, volumes, face area vectors)`` from nodes ``(d, ...)``;
+    ``xp = jax.numpy`` traces them (a moving grid, mesh/motion.py), with the
+    same operations in the same order.
 
     2D: areas are half the cross product of the cell diagonals; a face's area
     vector is its edge turned clockwise, ``(dy, -dx)``.
@@ -246,10 +248,10 @@ def metrics(nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray
         x3, y3, x4, y4 = x[1:, 1:], y[1:, 1:], x[:-1, 1:], y[:-1, 1:]
         d1x, d1y, d2x, d2y = x3 - x1, y3 - y1, x4 - x2, y4 - y2
         area = 0.5 * (d1x * d2y - d1y * d2x)
-        centres = np.stack([0.25 * (x1 + x2 + x3 + x4), 0.25 * (y1 + y2 + y3 + y4)])
+        centres = xp.stack([0.25 * (x1 + x2 + x3 + x4), 0.25 * (y1 + y2 + y3 + y4)])
         ex_i, ey_i = x[:, 1:] - x[:, :-1], y[:, 1:] - y[:, :-1]      # i-face edge (i,j)->(i,j+1)
         ex_j, ey_j = x[1:, :] - x[:-1, :], y[1:, :] - y[:-1, :]      # j-face edge (i,j)->(i+1,j)
-        return centres, area, (np.stack([ey_i, -ex_i]), np.stack([-ey_j, ex_j]))
+        return centres, area, (xp.stack([ey_i, -ex_i]), xp.stack([-ey_j, ex_j]))
     if dim != 3:
         raise ValueError(f"grids are 2D or 3D, got {dim} coordinates")
     faces = []
@@ -257,17 +259,17 @@ def metrics(nodes: np.ndarray) -> tuple[np.ndarray, np.ndarray, tuple[np.ndarray
         # The face's running indices, in cyclic order after `axis`, so that
         # (e1 x e2) points toward increasing `axis` on a right-handed block.
         a1, a2 = (axis + 1) % 3, (axis + 2) % 3
-        n = np.moveaxis(nodes, (1 + axis, 1 + a1, 1 + a2), (1, 2, 3))
+        n = xp.moveaxis(nodes, (1 + axis, 1 + a1, 1 + a2), (1, 2, 3))
         pa, pb, pc, pd = n[:, :, :-1, :-1], n[:, :, 1:, :-1], n[:, :, 1:, 1:], n[:, :, :-1, 1:]
-        S = 0.5 * np.cross(pc - pa, pd - pb, axis=0)
+        S = 0.5 * xp.cross(pc - pa, pd - pb, axis=0)
         mid = 0.25 * (pa + pb + pc + pd)
-        faces.append((np.moveaxis(S, (1, 2, 3), (1 + axis, 1 + a1, 1 + a2)),
-                      np.moveaxis(mid, (1, 2, 3), (1 + axis, 1 + a1, 1 + a2))))
+        faces.append((xp.moveaxis(S, (1, 2, 3), (1 + axis, 1 + a1, 1 + a2)),
+                      xp.moveaxis(mid, (1, 2, 3), (1 + axis, 1 + a1, 1 + a2))))
     volume = 0.0
     for axis, (S, mid) in enumerate(faces):
-        flux = np.sum(S * mid, axis=0)
-        volume = volume + (np.take(flux, range(1, flux.shape[axis]), axis=axis)
-                           - np.take(flux, range(0, flux.shape[axis] - 1), axis=axis))
+        flux = xp.sum(S * mid, axis=0)
+        volume = volume + (xp.take(flux, np.arange(1, flux.shape[axis]), axis=axis)
+                           - xp.take(flux, np.arange(0, flux.shape[axis] - 1), axis=axis))
     volume = volume / 3.0
     corners = [nodes[:, i:i + nodes.shape[1] - 1, j:j + nodes.shape[2] - 1, k:k + nodes.shape[3] - 1]
                for i in (0, 1) for j in (0, 1) for k in (0, 1)]

@@ -420,6 +420,9 @@ def make_time_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
     step, in the solver's unit (default the case's, ``code_time_step``), is
     carried by the state and may be traced too (``solvers/unsteady.py``)."""
     config = _time_accurate(case)
+    if case.motion.moves:
+        raise NotImplementedError(f"'motion.type' = {case.motion.type!r} is parsed but not yet applied by runs; "
+                                  "its building blocks are in mesh/motion.py (docs/dev/notes.md)")
     flow, numerics = case.flow, case.numerics
     reference = case.grid_spec.force_reference()
     operator = make_residual(grid, flow, numerics, freestream=freestream, distance=distance, mu_inf=mu_inf)
