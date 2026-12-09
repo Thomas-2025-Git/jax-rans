@@ -93,6 +93,20 @@ Breaking: the output files, the command line and the temperature keys changed.
   `history.csv` byte for byte). A result without `restart.cgns`, or at another
   time step, starts the run from its last state at first order with a
   warning, as before. The physical step is unchanged.
+- **Time averages and probes of a time-accurate run** (contributed by T.
+  Zeinaty; `unsteady.average_from`, `unsteady.probes`; docs/unsteady.md,
+  section 7): the running mean and variance of the primitive fields from a
+  given time on (Welford's update, carried in the compiled state, so a
+  `jax.vmap`-ed batch averages each case and `jax.jvp` reaches the means),
+  written as `Mean_*` and `RMS_*` fields of `volume.cgns` with the window in
+  `summary.json`; and point probes, the primitive values of the nearest cell
+  centre at every step, as `Probe<k>_<field>` columns of `history.csv`.
+  `UnsteadyResult.mean`, `.variance`, `.probes`. Verified: the means and
+  variances equal numpy's of the recorded fields to round-off; a probe
+  records its cell's values; a batch of two points averages each as alone;
+  a continued run keeps its averages bitwise; the mean's forward derivative
+  in the time step and the incidence agrees with central differences. Runs
+  without the keys unchanged.
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two

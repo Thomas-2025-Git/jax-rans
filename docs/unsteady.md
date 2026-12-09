@@ -118,7 +118,7 @@ The result folder of a steady run ([outputs](outputs.md)), in
 
 | file | content |
 |---|---|
-| `history.csv` | one row per physical step: `Step`, `Time_Code` (the solver's unit), `Time` (convective), `Inner_Iterations`, `Orders`, `CL`, `CD`, `CM`; appended every block |
+| `history.csv` | one row per physical step: `Step`, `Time_Code` (the solver's unit), `Time` (convective), `Inner_Iterations`, `Orders`, `CL`, `CD`, `CM`, and the probes' columns (section 7); appended every block |
 | `volume_t<step>.cgns` | every `save_interval` steps: the cell fields of `volume.cgns` at that step. ParaView opens the numbered files as one time series |
 
 and at the end `volume.cgns`, `surface.dat` and `summary.json` for the final
@@ -251,3 +251,56 @@ one point to eight on this grid, where a field of one case is 0.15 MB. On a
 GPU, where one small case leaves most of the device idle, the gain is
 expected to be larger; it has not been measured.
 
+## 7. Time averages and probes
+
+A periodic or turbulent flow is judged by its mean and its fluctuations, and
+at a few points by its signal. Two keys of the `unsteady` section give
+them:
+
+```json
+"unsteady": {
+    "time_step": 0.05, "temporal_discretization": "bdf2", "max_physical_time": 150.0,
+    "average_from": 100.0,
+    "probes": [[1.5, 0.0], [3.0, 0.5]]
+}
+```
+
+| key | meaning |
+|---|---|
+| `average_from` | the convective time from which every step is averaged, to the end of the run; `null` (the default): no averages |
+| `probes` | points `[x, y]` (`[x, y, z]` in 3D) in grid units; each records the values of the cell whose centre is nearest, at every step; `null` (the default): none |
+
+**Averages.** From the first step whose time reaches `average_from`, the
+running mean and variance of every primitive field (density, velocity,
+pressure and, with SA, `nu~ / nu_inf`) are updated after every step by
+Welford's recurrence (Welford, Technometrics 4 (1962)): exact to round-off
+where a sum of squares would lose the small fluctuations of a large mean.
+They are part of the compiled state: nothing goes to the host during the
+run, a batch of cases (section 6) averages each case, and derivatives go
+through them (`jax.jvp` of a mean in the time step or the incidence agrees
+with central differences, `tests/unit/test_unsteady_statistics.py`). At
+the end, `volume.cgns` holds `Mean_Density`, `Mean_VelocityX`, ...,
+`Mean_Pressure` and `RMS_*` beside the last state's fields; `RMS` is the
+square root of the population variance (`M2 / n`, `numpy.var`'s). The
+window is in `summary.json` under `time.averaging` (first and last step,
+samples, times). Pick `average_from` past the start-up transient, as the
+validation of section 5 judges only the last 10 shedding periods of its run.
+
+**Probes.** The cell is found once, before the run (`summary.json` gives
+its centre under `time.probes`), and its primitive values are columns of
+`history.csv`: `Probe1_Density`, `Probe1_VelocityX`, ..., `Probe1_Pressure`,
+`Probe2_...`. A probe is not interpolated: the cell value is what the
+finite-volume solution holds, and a spectrum of the wake needs its signal,
+not its position to a fraction of a cell. Place probes where cells are
+small enough for that.
+
+From Python: `result.mean` and `result.variance` (`(fields, *canvas)`,
+`grid.unpack` gives the blocks), `result.probes` (`(steps, probes,
+fields)`).
+
+A continued run (section 2) carries the averages on: `restart.cgns` holds
+their running sums (`Mean_*`, `M2_*`) and `summary.json` their number, so
+the means of a run continued are bitwise those of the run never interrupted.
+A run continued with averages it did not have before, or with another
+`average_from`, starts them at its first step, with a warning. A batch
+carries the averages on when every point's result holds them.
