@@ -35,7 +35,8 @@ from .io.results import (HISTORY, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, conf
 from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit
 from .solvers.driver import ConvergenceHistory, ExitReason, run_to_steady
-from .solvers.fixed_lift import MAX_ALPHA_DEG, FixedLiftState, correct_incidence, initial_state as fixed_lift_state
+from .solvers.fixed_lift import (MAX_ALPHA_DEG, FixedLiftState, correct_incidence, initial_state as fixed_lift_state,
+                                 lift_tolerance)
 from .solvers.monitors import Monitors
 
 
@@ -343,6 +344,12 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
     coefficients: list[tuple[float, float, float]] = []
     peak = [0.0]
     out_of_reach = [False]
+    tolerance = lift_tolerance(numerics.forces_tol)
+
+    def on_target(current) -> bool:
+        """Whether a fixed-lift run may stop as converged or settled: its
+        last CL within ``tolerance`` of the target (``lift_tolerance``)."""
+        return abs(float(current.cl) - float(current.target_cl)) <= tolerance
 
     def on_block(index: int, current, monitors: Monitors) -> bool:
         residuals = monitors.residual
@@ -357,13 +364,14 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
             out_of_reach[0] = True                  # no incidence gives the target: stop
             return True
         # NaN (too few blocks) compares false: a short run never stops here.
-        return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]))
+        return (settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]))
+                and (not lifted or on_target(current)))
 
     state, history = run_to_steady(
         step, state,
         max_iters=numerics.max_iters, tol=numerics.tol, block_iters=case.block_iters,
         on_block=on_block, finite_check=lambda s: jnp.all(jnp.isfinite((s.inner if lifted else s).U)),
-        slabs=devices,
+        slabs=devices, may_converge=on_target if lifted else None,
     )
     U = state.inner.U if lifted else state.U
     if lifted:                                      # the result is at the incidence found

@@ -123,6 +123,16 @@ each choice, grouped by module.
   deg of sweep reaches 1 near 25 deg, below the stop, and the far field
   assumes it subsonic). A smooth bound on the incidence itself was not
   needed: the defaults add at most 0.5 deg per block.
+- **No converged or settled stop off the target.** The residual test knows
+  nothing of the lift: the implicit path, its CFL kept high between
+  corrections, can drive the residual under `tol` times the inflated peak
+  within one `update_interval` and stop with the lift error the last
+  correction left; with `tol` 0.1 the NACA 0012 run above stopped as
+  converged after 40 iterations at 0.5 deg, CL 0.24 short of its target. The driver now takes a further
+  condition of `converged` (`run_to_steady(may_converge=...)`), and the
+  forces' settling test the same: `|CL - target|` within `forces_tol`,
+  the precision asked of the forces, or 1e-6 without it
+  (`solvers.fixed_lift.lift_tolerance`). A plain run is unchanged.
 - **The residual peak includes the corrections.** Each correction turns
   the far-field flow and the residual jumps there: the fixed-lift run's
   peak is 80 times the plain run's (2.2e-2 against 2.8e-4), so `tol` is

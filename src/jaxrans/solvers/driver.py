@@ -139,6 +139,7 @@ def run_to_steady(
     finite_check: Callable[[Any], Array] | None = None,
     devices: Sequence | None = None,
     slabs: Sequence | None = None,
+    may_converge: Callable[[Any], bool] | None = None,
 ) -> tuple[Any, ConvergenceHistory]:
     """Iterate until the residual is ``tol`` times its running **peak**, per case.
 
@@ -151,7 +152,10 @@ def run_to_steady(
     taken. ``finite_check(state)`` is an optional device-side health test.
     ``devices`` split a batch of cases, ``slabs`` one case (the step's own,
     ``numerics/slabs.py``). Ctrl-C stops the run as ``INTERRUPTED`` with the
-    state of the last completed block.
+    state of the last completed block. ``may_converge(state)``, between
+    blocks, is a further condition of ``CONVERGED`` (a fixed-lift run's lift
+    error, ``simulation.py``): while it is false the residual test does not
+    stop the run.
     """
     shardings = slab_shardings(state, slabs) if slabs else None
     if shardings is not None:
@@ -195,7 +199,8 @@ def run_to_steady(
             if finite_check is not None and not bool(finite_check(state)):
                 failed[:] = True
             reasons[running & failed] = ExitReason.NON_FINITE
-            reasons[running & ~failed & (peak > 0) & (last <= tol * peak)] = ExitReason.CONVERGED
+            if may_converge is None or may_converge(state):
+                reasons[running & ~failed & (peak > 0) & (last <= tol * peak)] = ExitReason.CONVERGED
             # A whole block with bitwise the same residual: no step was accepted
             # (the state is frozen), which would also look settled.
             frozen = (len(columns) > 1) & np.all(columns == columns[0], axis=0)

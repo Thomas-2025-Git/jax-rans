@@ -267,6 +267,20 @@ def test_grid_sequencing_passes_the_incidence_on() -> None:
     np.testing.assert_array_equal(np.asarray(second.U), np.asarray(result.U))
 
 
+def test_a_converged_residual_does_not_stop_a_run_off_its_target() -> None:
+    """``tol`` 0.1: the residual test alone would stop the run after its
+    first block, the incidence barely moved. It stops only once CL is
+    within ``CL_TOL`` of the target (no ``forces_tol``), as converged."""
+    from jaxrans.solvers.fixed_lift import CL_TOL, lift_tolerance
+
+    assert lift_tolerance(None) == CL_TOL == 1e-6 and lift_tolerance(1e-4) == 1e-4
+    case = parse_case(*documents(numerical={"convergence": {"forces_tol": None, "max_iters": 800, "tol": 0.1}}))
+    result = run(case)
+    assert result.history.reason == "converged"
+    assert result.history.n_iters > 5 * case.block_iters
+    assert abs(result.forces.cl - TARGET) <= CL_TOL and 2.0 < result.case.flow.alpha_deg < 2.4
+
+
 @pytest.mark.slow
 def test_an_explicit_run_reaches_the_target_with_its_default_interval() -> None:
     """The explicit path's default interval (500): CL within 1e-6 of the

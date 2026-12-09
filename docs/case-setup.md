@@ -126,6 +126,9 @@ error left, the settings), and `jaxrans run` prints the incidence after the
 forces. With grid sequencing each grid starts from the incidence the
 coarser one found. The residual peak includes the jumps after each
 correction, so `tol` is relative to a larger peak than in a plain run.
+A run stops as `converged` or `settled` only with CL within `forces_tol`
+of the target (1e-6 without `forces_tol`): a residual that converges
+between two corrections does not end a run still off its target.
 A target no incidence gives (CL 5 on an airfoil) stops the run as
 `target_not_reached` once the incidence passes 30 deg either way; the
 result is written at the last incidence and `jaxrans run` exits 1.

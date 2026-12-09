@@ -88,6 +88,8 @@ Breaking: the output files, the command line and the temperature keys changed.
   corrections of one block above 60 deg, or a swept case reaching an
   in-plane Mach number of 1.
   Without `target_cl` the `fixed_lift` section is checked and ignored.
+  A run stops as converged or settled only with CL within `forces_tol`
+  of the target (1e-6 without it).
 - Validation reduced to six main cases (flat plate, NACA 0012 at 10 deg, RAE 2822
   case 6, the 30P30N on JAXA's and on the generated grid, ONERA M6), with one
   page of results, `validation/README.md`. The gallery and `validation/report.py`

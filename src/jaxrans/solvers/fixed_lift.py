@@ -73,6 +73,17 @@ solution past it means little. The test is between blocks: the case loader
 keeps what a block adds past it inside the ``FlowConditions`` range (90),
 so the result at the last incidence is valid."""
 
+CL_TOL = 1e-6
+"""Largest lift error a fixed-lift run without ``forces_tol`` may stop at
+(``lift_tolerance``)."""
+
+
+def lift_tolerance(forces_tol: float | None) -> float:
+    """Largest ``|CL - target|`` at which a fixed-lift run may stop as
+    converged or settled: ``forces_tol``, the precision asked of the
+    forces, or ``CL_TOL`` for a run to the residual tolerance alone."""
+    return CL_TOL if forces_tol is None else forces_tol
+
 
 class FixedLiftState(NamedTuple):
     """A fixed-lift run's state: the inner solver's state (``inner``), the
