@@ -21,6 +21,8 @@ Choices, and what was rejected:
   ``jax.vmap`` maps one step over a batch of targets and nothing returns to
   the host between corrections. An update on the host between blocks was
   rejected: it ties the update to ``block_iters`` and cannot be vmapped.
+  Only the floating leaves (the inner state's fields, the incidence, the
+  target, the last CL) carry derivatives; the counter is an integer.
 * **At the start of a step, from the CL of the step before.** The state
   carries that CL, and a step first corrects the incidence (when due),
   resets the ghosts to the new freestream, then advances there. So the

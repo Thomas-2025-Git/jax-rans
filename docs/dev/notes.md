@@ -55,6 +55,14 @@ each choice, grouped by module.
 
 ## solvers/fixed_lift.py (fixed lift)
 
+- **The implicit path is not yet differentiable end to end.** `jax.jvp` of 30
+  compiled implicit fixed-lift steps (32x32 NACA 0012, a correction every 10)
+  in the target gives a NaN incidence tangent. Under `JAX_DEBUG_NANS` the
+  tangent is finite and the CL tangent is 8e-4 from central differences
+  (h 1e-5), which points at the non-smooth control of the iteration (CFL
+  ramp, step acceptance) rather than at the update law. The guard of the CFL
+  ramp's first quotient that cures the NaN of the time-accurate step does not
+  cure this one. The test is kept as an expected failure.
 - **The incidence is corrected in the compiled step, by a fixed slope with
   a smooth bound.** Every `update_interval` iterations, `alpha += s
   tanh(((CL_target - CL) / a) / s)`; the incidence, the target and the

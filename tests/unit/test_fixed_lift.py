@@ -168,6 +168,37 @@ def test_the_step_maps_over_a_batch_of_targets(solver) -> None:
     assert abs(float(singles[0].alpha_deg) - float(singles[1].alpha_deg)) > 0.1
 
 
+@pytest.mark.xfail(strict=False, reason=(
+    "compiled, the tangent of the incidence after 30 implicit steps is NaN; under JAX_DEBUG_NANS it is "
+    "finite and the CL tangent is 8e-4 from central differences (h 1e-5): the implicit path is not yet "
+    "differentiable end to end (docs/dev/notes.md)"))
+def test_a_block_of_steps_has_the_derivative_in_the_target_of_central_differences() -> None:
+    """Thirty implicit steps, a correction every 10, from 2 deg toward CL
+    0.3 (unsaturated corrections): ``jax.jvp`` of the incidence, the CL and
+    the field with respect to the target against central differences.
+    Only the floating leaves of the state carry derivatives; the target
+    enters through a closure over the rest of the state."""
+    from jaxrans.simulation import make_fixed_lift_stepper
+
+    case = parse_case(*documents({"alpha_deg": 2.0}, {"fixed_lift": {"update_interval": 10}}))
+    step, state = make_fixed_lift_stepper(case, case.grid())
+
+    @jax.jit
+    def outputs(target):
+        final, _ = jax.lax.scan(lambda c, _: step(c), state._replace(target_cl=target), length=30)
+        return final.alpha_deg, final.cl, final.inner.U
+
+    target, h = jnp.asarray(TARGET), 1e-5
+    values, tangents = jax.jvp(outputs, (target,), (jnp.ones_like(target),))
+    plus, minus = outputs(target + h), outputs(target - h)
+    assert float(values[0]) != 2.0 and float(tangents[0]) != 0.0        # two corrections taken
+    for name, tangent, up, down in zip(("alpha_deg", "cl", "U"), tangents, plus, minus):
+        tangent, central = np.asarray(tangent), (np.asarray(up) - np.asarray(down)) / (2 * h)
+        assert np.all(np.isfinite(tangent)), name
+        np.testing.assert_allclose(tangent, central, rtol=1e-4, atol=1e-6 * float(np.max(np.abs(central))),
+                                   err_msg=name)
+
+
 def test_the_ghosts_follow_the_incidence() -> None:
     """After a correction, the cells outside the blocks hold the new
     freestream, as a fresh start at that incidence does."""

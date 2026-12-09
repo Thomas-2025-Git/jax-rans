@@ -69,8 +69,9 @@ Breaking: the output files, the command line and the temperature keys changed.
   implicit solver, 500 with the explicit one. Every `update_interval` iterations the
   incidence moves by the lift error over the slope, smoothly bounded
   (`tanh`), inside the compiled step: incidence, target and counter are
-  traced, so the step maps over a batch of targets with `jax.vmap` and is
-  differentiable in them. The result, `summary.json` (`fixed_lift` record)
+  traced, so the step maps over a batch of targets with `jax.vmap`; the
+  update law is differentiable, but a forward derivative through a block of
+  implicit steps is NaN once compiled (an expected-failure test records it). The result, `summary.json` (`fixed_lift` record)
   and the command line give the incidence found; grid sequencing passes it
   from grid to grid. Inviscid NACA 0012, 32x32 O-grid, Mach 0.5, target 0.3:
   CL within 1e-10 of the target at 2.2014886 deg in 700 implicit
