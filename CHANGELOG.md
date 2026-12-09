@@ -79,6 +79,20 @@ Breaking: the output files, the command line and the temperature keys changed.
   that turns non-finite stops alone. On the 64 x 64 Euler O-grid, 8 cores of
   a CPU node, eight points cost 0.148 s a step each against 0.225 s alone.
   Single runs unchanged (bitwise without `jit`; steady runs bitwise).
+- **Exact restart of a time-accurate run** (contributed by T. Zeinaty;
+  `jaxrans.run_unsteady(case, restart=RESULT_DIR)`, `jaxrans run CASE
+  --restart RESULT_DIR`, `run_unsteady_batch(..., restart=[...])`;
+  docs/unsteady.md, section 2): a time-accurate result also writes
+  `restart.cgns`, its last two states as the solver holds them (conservative,
+  float64), and in `summary.json` (`time.restart`) the step, time, time steps
+  and CFL reached. A run continued from it takes the second-order
+  coefficients from its first step and goes on with the steps, times,
+  `history.csv` rows and snapshot numbers of the original; `max_steps` and
+  `max_physical_time` count from the original start. Six steps of the 32 x 32
+  O-grid are bitwise three steps then three continued (states, forces and
+  `history.csv` byte for byte). A result without `restart.cgns`, or at another
+  time step, starts the run from its last state at first order with a
+  warning, as before. The physical step is unchanged.
 - **Blunt trailing edges on a C-grid** (contributed by Xavier Bertrand): a C-grid
   round a blunt section now keeps its base, with a block off the base and one in
   the wake (example `naca0012_blunt_sa`). `.hug` coordinate files give the two

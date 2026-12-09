@@ -73,16 +73,43 @@ result.time, result.cl, result.cd      # one value per physical step
 of the freestream: a steady solution of the same case (`run(...).U`), or a
 field with a disturbance on it.
 
-`jaxrans run CASE --restart RESULT_DIR` does the same from the shell: it
-starts from the `volume.cgns` of a written result on the same grid, steady
-or time-accurate. Ctrl-C ends a run cleanly: the result is still written,
-with the exit reason `interrupted`.
+Such a run takes its first step at first order (`bdf1`), as the first step
+of every `bdf2` run: it knows one state only. One first-order step does not
+lower the order of the run.
 
-**A restart knows one state only.** A run started from `initial` or
-`--restart` takes its first step at first order (`bdf1`), as the first step
-of every `bdf2` run; one first-order step does not lower the order of the
-run. A run continued from the final field of another is therefore close to,
-but not bitwise, the run that was never interrupted.
+**Continuing a run.** `run_unsteady(case, grid, restart=RESULT_DIR)` (or
+`restart=load_result(RESULT_DIR)`) continues the march a time-accurate
+result stopped: from its last two states, its step count and the CFL its
+inner iteration had reached (`restart.cgns` and `summary.json`, section 3).
+The first step takes the scheme's own coefficients, and the steps, the
+times, `history.csv` and the snapshot numbers go on from the result's. The
+continued run is bitwise the run that was never interrupted (states, forces
+and `history.csv`, on the 32 x 32 case of the unit tests). From the shell:
+
+```bash
+jaxrans run CASE --restart RESULT_DIR --set numerical.unsteady.max_steps=4000
+```
+
+**`max_steps` and `max_physical_time` count from the original start**: a
+run of 2000 steps continued with `max_steps` 4000 takes 2000 more, and one
+continued with `max_steps` 2000 is refused (there is nothing left to do).
+Continued into its own directory (`--out` the result's), `history.csv` keeps
+the earlier rows and goes on; into another, the new `history.csv` begins
+with a copy of them, so either holds the whole run.
+
+A result that cannot be continued exactly is still a start: one written
+before `restart.cgns` existed, a steady result, or one marched at another
+time step (convective, or in the solver's unit: another Mach number). The
+run then starts from its last state at step 0, first step first order, as
+`initial` would, and says so in a warning (`RuntimeWarning` from Python,
+a `warning` line from the shell). Another time step is not refused: a
+backward difference over two unequal steps needs other coefficients, and a
+first-order step from the last state is the honest start.
+
+`jaxrans run CASE --restart RESULT_DIR` also starts a time-accurate case
+from a steady result (its `volume.cgns`). Ctrl-C ends a run cleanly: the
+result is still written, with the exit reason `interrupted`, and can be
+continued.
 
 ## 3. What is written
 
@@ -95,7 +122,15 @@ The result folder of a steady run ([outputs](outputs.md)), in
 | `volume_t<step>.cgns` | every `save_interval` steps: the cell fields of `volume.cgns` at that step. ParaView opens the numbered files as one time series |
 
 and at the end `volume.cgns`, `surface.dat` and `summary.json` for the final
-state (`summary.json` holds the times under `time`).
+state (`summary.json` holds the times under `time`), and `restart.cgns`:
+
+| file | content |
+|---|---|
+| `restart.cgns` | the last two states as the solver holds them, conservative and in float64: `Density`, `MomentumX`, `MomentumY` [, `MomentumZ`], `EnergyStagnationDensity` [, `TurbulenceRow1`] (CGNS names) of the last step, and the same with the suffix `Previous` for the step before. `summary.json` holds the step, the time, both time steps and the CFL under `time.restart` |
+
+`volume.cgns` cannot serve an exact continuation: it holds one state, and
+in primitive variables, whose conversion back is not bitwise.
+`jaxrans.io.results.read_restart(RESULT_DIR, grid)` reads both back.
 
 `Orders` is how far the residual of the step's own equation fell during its
 inner iterations, counted before the last of them: a lower bound. Watch it:
@@ -175,6 +210,12 @@ results[2].cl                          # one UnsteadyResult per point
 ```
 
 `initial=` gives one starting field for every point, or one per point.
+`restart=` gives one written result per point (`[dir_1, dir_2, ...]`, in the
+order of the points), each continued exactly as in section 2. The points of
+a batch share their steps: the results must all be at the same step and
+continuable (`restart.cgns`, the point's own time step), or the batch is
+refused; it never falls back to a first-order start. `jaxrans sweep` has no
+restart.
 
 **What the points share**: the grid, the scheme, the convective
 `time_step` and the number of steps. The incidence and the Mach number
