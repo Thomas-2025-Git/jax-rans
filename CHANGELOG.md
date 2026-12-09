@@ -82,6 +82,10 @@ Breaking: the output files, the command line and the temperature keys changed.
   The incidence is corrected at the start of a step, from the CL of the
   step before, so the result's incidence is always the one its field was
   advanced at (a block ending on a correction reported the next one).
+  A case whose incidence could leave the valid range before the stop sees
+  it is refused: `alpha_deg` beyond 30 deg, `max_step_deg` times the
+  corrections of one block above 60 deg, or a swept case reaching an
+  in-plane Mach number of 1.
 - Validation reduced to six main cases (flat plate, NACA 0012 at 10 deg, RAE 2822
   case 6, the 30P30N on JAXA's and on the generated grid, ONERA M6), with one
   page of results, `validation/README.md`. The gallery and `validation/report.py`

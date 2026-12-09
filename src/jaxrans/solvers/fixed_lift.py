@@ -41,7 +41,11 @@ Choices, and what was rejected:
 * **A stop for a target out of reach**, between blocks on the host
   (``MAX_ALPHA_DEG``): past it the incidence would keep moving by up to
   ``max_step_deg`` per correction to nonsense values, and the run would only
-  fail once its result is built.
+  fail once its result is built. The test sees block ends only, so the
+  case loader bounds what one block can add past it (the start, at most
+  ``MAX_ALPHA_DEG``, plus ``max_step_deg`` per correction a block holds,
+  at most 90 deg) and, swept, refuses a case whose in-plane Mach number
+  would reach 1 within that range (``FlowConditions``).
 * **tanh, not a clip.** ``clip`` has a kink at the bound; ``tanh`` is smooth
   and differs from the secant step by a third-order term near the target, so the
   corrected incidence is differentiable in CL, the target and the incidence
@@ -63,8 +67,9 @@ MAX_ALPHA_DEG = 30.0
 it the target is taken as out of reach and the run stops
 (``target_not_reached``). Attached flow on an airfoil, where a lift target
 makes sense, ends well before 30 deg (stall at 10 to 20 deg), and a steady
-solution past it means little; 30 deg also stays far inside the
-``FlowConditions`` range (90), so the result at the last incidence is valid."""
+solution past it means little. The test is between blocks: the case loader
+keeps what a block adds past it inside the ``FlowConditions`` range (90),
+so the result at the last incidence is valid."""
 
 
 class FixedLiftState(NamedTuple):

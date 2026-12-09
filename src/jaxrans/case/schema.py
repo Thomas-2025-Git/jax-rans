@@ -207,7 +207,8 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
             "between two corrections of the incidence; the flow must follow one before the next",
             default_text="`25` with the implicit solver, `500` with the explicit one"),
         Key("max_step_deg", "number", _L.max_step_deg, "with `freestream.target_cl`: bound on one "
-            "correction, degrees (a smooth one, `tanh`)"),
+            "correction, degrees (a smooth one, `tanh`); times the corrections one block holds, "
+            "at most 60 (docs/case-setup.md)"),
     ),
     "convergence": (
         Key("max_iters", "integer", _N.max_iters, "iteration ceiling"),

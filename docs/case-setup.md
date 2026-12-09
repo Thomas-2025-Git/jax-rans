@@ -129,6 +129,12 @@ correction, so `tol` is relative to a larger peak than in a plain run.
 A target no incidence gives (CL 5 on an airfoil) stops the run as
 `target_not_reached` once the incidence passes 30 deg either way; the
 result is written at the last incidence and `jaxrans run` exits 1.
+That test runs between blocks, so the case is refused when the incidence
+could leave the valid range first: `alpha_deg` beyond 30 deg either way,
+`max_step_deg` times the corrections one block holds (`block_iters` over
+`update_interval`, rounded up) above 60 deg, or, swept, an in-plane Mach
+number of 1 or more at 30 deg plus those corrections (Mach 1.3 at 45 deg
+of sweep reaches 1 near 25 deg).
 Not implemented: `jaxrans sweep` and `--devices` with more than one
 device. A restart (`--restart`) starts again from `alpha_deg`: set it to
 the incidence found.

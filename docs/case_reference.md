@@ -133,7 +133,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 |---|---|---|---|
 | `lift_slope` | number | `0.1` | with `freestream.target_cl`: dCL/dalpha per degree assumed by the correction (the incidence moves by the lift error over it); not zero |
 | `update_interval` | integer or null | `25` with the implicit solver, `500` with the explicit one | with `freestream.target_cl`: iterations between two corrections of the incidence; the flow must follow one before the next |
-| `max_step_deg` | number | `0.5` | with `freestream.target_cl`: bound on one correction, degrees (a smooth one, `tanh`) |
+| `max_step_deg` | number | `0.5` | with `freestream.target_cl`: bound on one correction, degrees (a smooth one, `tanh`); times the corrections one block holds, at most 60 (docs/case-setup.md) |
 
 ### `convergence`
 

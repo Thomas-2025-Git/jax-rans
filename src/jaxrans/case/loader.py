@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ from ..mesh.coarsen import coarsen as coarsen_mesh
 from ..mesh.highlift import family
 from ..mesh.mesh import assign_conditions, patches, scale_x
 from ..mesh.quality import quality
+from ..solvers.fixed_lift import MAX_ALPHA_DEG
 from . import schema
 from .domain import ELEMENT_KEYS, PATCH_RULE_KEYS, GridSpec
 from .freestream import Freestream, resolve as resolve_freestream
@@ -206,6 +207,30 @@ def _fixed_lift(case_doc: dict, numerical_doc: dict, solver: str) -> FixedLiftCo
         raise CaseError(f"'fixed_lift': {error}") from None
 
 
+def _fixed_lift_reach(config: FixedLiftConfig, flow: FlowConditions, block_iters: int) -> None:
+    """Refuse a fixed-lift case whose incidence could leave the range of
+    ``FlowConditions`` before the stop at ``MAX_ALPHA_DEG`` sees it: that
+    stop is between blocks, and a block may add ``max_step_deg`` per
+    correction it holds to an incidence just inside it."""
+    if abs(flow.alpha_deg) > MAX_ALPHA_DEG:
+        raise CaseError(f"'freestream.alpha_deg' = {flow.alpha_deg:g} with a target lift: the first incidence "
+                        f"must lie within {MAX_ALPHA_DEG:g} deg either way, where the run stops")
+    corrections = -(-block_iters // config.update_interval)
+    reach = MAX_ALPHA_DEG + config.max_step_deg * corrections
+    if reach > 90.0:
+        raise CaseError(f"'fixed_lift.max_step_deg' = {config.max_step_deg:g} times the {corrections} "
+                        f"correction(s) a block of {block_iters} iterations holds may take the incidence "
+                        f"past {MAX_ALPHA_DEG:g} deg by more than {90.0 - MAX_ALPHA_DEG:g} deg before the run "
+                        f"can stop: lower it, raise 'update_interval' or lower 'convergence.block_iters'")
+    if flow.swept:
+        try:
+            replace(flow, alpha_deg=reach)
+        except ValueError:
+            raise CaseError(f"a swept case with a target lift: its incidence may reach {reach:g} deg (the stop "
+                            f"at {MAX_ALPHA_DEG:g} deg plus one block's corrections), where the in-plane Mach "
+                            f"number would be 1 or more; lower 'freestream.mach' or the sweep") from None
+
+
 def _flow(case_doc: dict) -> tuple[FlowConditions, Freestream, list[str]]:
     given = {name: _section(case_doc, CASE_FILE, name, required=name == "freestream", renamed=RENAMED)
              for name in ("freestream", "material_properties", "turbulence")}
@@ -343,6 +368,8 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
     block_iters = convergence["block_iters"] or (200 if numerics.solver == "explicit" else 20)
     if block_iters < 1:
         raise CaseError(f"'convergence.block_iters' must be >= 1, got {block_iters}")
+    if fixed_lift is not None:
+        _fixed_lift_reach(fixed_lift, flow, block_iters)
     if convergence["grid_sequencing"] < 0:
         raise CaseError(f"'convergence.grid_sequencing' must be >= 0, got {convergence['grid_sequencing']}")
 

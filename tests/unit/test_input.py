@@ -105,6 +105,39 @@ def test_fixed_lift_settings_without_a_target_are_an_error() -> None:
         parse_case(case, numerical)
 
 
+@pytest.mark.parametrize("freestream, settings, message", [
+    ({"alpha_deg": 31.0}, {}, "must lie within 30 deg"),
+    ({"alpha_deg": -31.0}, {}, "must lie within 30 deg"),
+    ({}, {"update_interval": 1, "max_step_deg": 5.0}, "a block of 20 iterations"),
+    ({}, {"update_interval": 7, "max_step_deg": 21.0}, "the 3 correction"),
+    ({"mach": 1.3, "sweep_deg": 45.0}, {}, "in-plane Mach number would be 1 or more"),
+])
+def test_an_incidence_that_could_leave_the_range_is_refused(freestream, settings, message) -> None:
+    """The stop at 30 deg is between blocks: the start must lie inside it,
+    and a block's corrections may add at most 60 deg past it (implicit,
+    blocks of 20), and no more than keeps a swept case's in-plane Mach
+    number below 1 (Mach 1.3 at 45 deg sweep reaches 1 near 25 deg)."""
+    case, numerical = minimal()
+    case["freestream"].update(target_cl=0.3, **freestream)
+    numerical.update(time_integration={"solver": "implicit"}, fixed_lift=settings)
+    with pytest.raises(CaseError, match=message):
+        parse_case(case, numerical)
+
+
+def test_an_incidence_range_within_bounds_is_accepted() -> None:
+    """60 deg past the stop in one block is the most allowed: 20 corrections
+    of 3 deg; a swept case subsonic in its plane up to 30.5 deg (Mach 0.85,
+    35 deg sweep) runs."""
+    case, numerical = minimal()
+    case["freestream"]["target_cl"] = 0.3
+    numerical.update(time_integration={"solver": "implicit"},
+                     fixed_lift={"update_interval": 1, "max_step_deg": 3.0})
+    assert parse_case(case, numerical).fixed_lift.max_step_deg == 3.0
+    case["freestream"].update(mach=0.85, sweep_deg=35.0)
+    numerical["fixed_lift"] = {}
+    assert parse_case(case, numerical).flow.swept
+
+
 @pytest.mark.parametrize("key, value, message", [
     ("lift_slope", 0.0, "lift_slope must be finite and nonzero"),
     ("update_interval", 0, "update_interval must be >= 1"),

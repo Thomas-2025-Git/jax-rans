@@ -104,6 +104,17 @@ each choice, grouped by module.
   block, nothing in the compiled step, and the result is written at the
   last incidence with the exit `target_not_reached`. 30 deg is past the
   stall of any airfoil where a lift target means something.
+- **What a block may add past the stop is bounded when the case is read.**
+  The stop sees block ends only: within one block the incidence moves by
+  up to `max_step_deg` per correction the block holds. With `update_interval`
+  1 and `max_step_deg` 5 an implicit block of 20 could add 100 deg, and the
+  run, done, failed while building its result (`alpha_deg out of range`),
+  writing nothing. The loader now refuses a start beyond 30 deg, more than
+  60 deg added in one block, and, swept, an in-plane Mach number of 1 or
+  more anywhere in that range (it grows with the incidence: Mach 1.3 at 45
+  deg of sweep reaches 1 near 25 deg, below the stop, and the far field
+  assumes it subsonic). A smooth bound on the incidence itself was not
+  needed: the defaults add at most 0.5 deg per block.
 - **The residual peak includes the corrections.** Each correction turns
   the far-field flow and the residual jumps there: the fixed-lift run's
   peak is 80 times the plain run's (2.2e-2 against 2.8e-4), so `tol` is
