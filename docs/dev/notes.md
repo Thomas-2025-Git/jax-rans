@@ -103,7 +103,186 @@ last 10 judged; 16-core CPU.
   so); two physical steps then agree with central differences to 2.8e-9
   (time step) and 6e-11 (incidence) in CL.
 
-## solvers/driver.py
+## mesh/motion.py (prescribed rigid-body motion)
+
+The design of pitch and plunge of a body for time-accurate runs (a NACA
+0012 pitching about its quarter chord, then a two-degree-of-freedom typical
+section coupled to the flow, and gusts). Written before the code; what is
+built so far is said at the end. Notation: pose `theta(t)` (nose-up pitch),
+`h(t)` (displacement of the pivot), `Omega = theta_dot` about the spanwise
+axis (z in 2D, y in 3D), pivot `c`, rotation `R(theta)`; a node moves as
+`x(t) = R (x0 - c) + c + h`, with velocity `w(x) = Omega x (x - c - h) + h_dot`.
+
+- **Three formulations were weighed.** (a) ALE on the moving grid:
+  metrics of the moved nodes, the face flux `F . S - U (w . S)`, conserved
+  variables in the inertial frame (Thomas and Lombard, AIAA J. 17 (1979)
+  1030-1037). (b) The grid fixed and the equations in the body frame: with
+  the relative velocity, Coriolis and centrifugal sources and a rothalpy
+  energy; with the absolute velocity in body components, one source
+  `-Omega x rho V` in the momentum. (c) The grid fixed and the far field
+  moved: a freestream at the incidence `alpha + theta(t) - h_dot/U`
+  ("effective incidence", or a transpiration velocity on the wall).
+- **(c) is rejected: it is not the moving body.** It is right only as
+  `k -> 0`. It misses the pitch-rate terms (the velocity `Omega x r` that
+  varies along the chord: an apparent camber) and the apparent mass (the
+  fictitious force `-rho h_ddot` of an accelerated frame, a uniform pressure
+  gradient through the domain), the pitch damping a flutter case is about.
+  And the far field is 50 to 100 chords out: at M 0.6 an incidence change
+  set there reaches the body after ~60 time units `c/a_inf`, against a
+  period of 39 at k = 0.08: the body sees it out of phase. Transpiration is
+  a small-amplitude linearization that keeps the wall where it is.
+- **(a) and (b) are one semi-discretization in two bases.** Rigid motion
+  keeps volumes, rotates area vectors (`S(t) = R S0`) and every flux
+  function here is rotation-covariant (built from dot products with `S`).
+  Writing (a)'s momentum `m = R m_b` gives `d m_b/dt = -R^T R(U) - Omega x
+  m_b`: (b)'s absolute-velocity form with its source. The difference is the
+  time discretization: BDF2 on `m` (inertial) or on `m_b` plus the source.
+  A uniform stream is steady in the inertial frame, but its body components
+  rotate, and BDF2 does not integrate a rotation exactly: (b) does not
+  preserve a freestream to round-off, (a) does (next bullet).
+- **The GCL on a rigid motion: satisfied exactly, with the analytic grid
+  velocity at `t^n+1`.** Volumes are constant, so the discrete GCL
+  (Farhat, Geuzaine and Grandmont, J. Comput. Phys. 174 (2001) 669-694)
+  reduces to `sum_faces w_f . S_f = 0` on every cell, at the one instant the
+  BDF2 residual is taken. The translation part is `h_dot . sum S = 0` by the
+  closure of the area vectors (exact on warped faces, mesh/block.py). The
+  rotation part is `Omega . sum_f M_f` with `M_f = int_f (x - c) x dA`; by
+  Stokes' theorem `int_f x x dA = -(1/2) oint |x|^2 dl` round the face's
+  edges, exact for straight edges by Simpson's rule (`|x|^2` is quadratic
+  along an edge), and each edge is shared by two faces of a cell in
+  opposite senses: the cell sum vanishes to round-off, 2D and 3D, warped
+  faces included. (In 2D `M_f = -(1/2)(|b|^2 - |a|^2)`, edge `a -> b`, which
+  is `w` at the midpoint dotted with `S`; in 3D the node mean of a warped
+  face is not its centroid and `w(x_f) . S_f` does not close.) Grid
+  velocities from backward differences of node positions, the usual
+  DGCL-consistent choice on deforming grids, do not close here: for
+  `(3 x^n+1 - 4 x^n + x^n-1) / (2 dt)` of a rotation the divergence is
+  `(3 - 4 cos dtheta + cos 2 dtheta) / dt = dtheta^4 / (2 dt) + ...`, not
+  zero. The analytic `x_dot(t^n+1)` with the geometry of `t^n+1` is
+  exact geometry, so BDF2 keeps its order (Koobus and Farhat, Comput.
+  Methods Appl. Mech. Engrg. 170 (1999) 103-129, for the deforming case).
+- **Recommended: (a), evaluated in the body basis.** The residual of (a)
+  at pose `theta` equals `R` times the residual on the reference grid of the
+  state whose velocities are turned to the body basis (`V_b = R^T V`), with
+  body-basis grid velocities `w_b = Omega x (x0 - c) + R^T h_dot` and
+  freestream `R^T V_inf`; only the momentum rows are turned in and out. So
+  the unknowns, the BDF history and the time derivative are (a)'s
+  (inertial; freestream preserved to round-off), while every metric stays
+  the static array it is today, closed over and shared by a batch: area
+  vectors, volumes, centres (gradients), boundary-condition normals and
+  midpoints, wall faces, line chains, wall distance (constant). Per face,
+  one more static array, `M_f` about the origin (a scalar per face in 2D, a
+  vector in 3D), from which the traced grid flux is `Omega . (M_f - c x
+  S_f) + (R^T h_dot) . S_f`: a pivot in a batch costs nothing. The exact
+  equivalence with (a) holds where the scheme is rotation-covariant; a
+  limiter acting on each velocity component is not, so with `minmod` or
+  `van_albada` the limited slopes are those of the body basis (as in the
+  steady case of the same body), and a uniform stream still has zero slopes.
+  Limiter `none` is exactly (a).
+- **Cost per step.** Recomputing metrics of 1e5 cells from moved nodes is
+  ~30 flops a face, cheap on its own, but under (a) proper every closure
+  above becomes a traced argument (atlas, boundary stages, preconditioner,
+  forces), a per-case copy in a `jax.vmap` batch (3.2 MB of area vectors
+  per case at 1e5 cells in 2D) and a refactor of every layer. The body basis
+  adds a 2x2 or 3x3 rotation of the momentum per cell twice per residual
+  and ~20 flops per face for the grid flux and the face-frame Riemann
+  problem: an estimated few percent of a residual, to be measured.
+- **The flux in the face frame.** Every registered Riemann flux is
+  Galilean-invariant, so the ALE flux is the static flux of the face states
+  with `w_f` subtracted from their velocities, then boosted back: mass
+  `F'_rho`, momentum `F'_m + w_f F'_rho`, energy `F'_E + w_f . F'_m +
+  |w_f|^2 F'_rho / 2`. Upwinding then follows the relative normal velocity,
+  and for equal states it is `F . S - U (w_f . S)` exactly. `w_f` is `w`
+  at the face's node mean plus the normal correction that makes `w_f . S_f`
+  the exact `M_f` flux above (zero in 2D). Viscous fluxes are unchanged
+  (the stress and heat flux are Galilean-invariant; the work term uses the
+  absolute velocity, which the inertial unknowns are).
+- **Boundary conditions with a wall velocity `w`.** No-slip: ghost velocity
+  `2 w - V` (face velocity exactly `w`). Slip wall: the relative velocity
+  mirrored, `V - 2 ((V - w) . n) n`. Far field: the characteristic state of
+  the face-frame states (`q - w`, reference `q_inf - w`), plus `w`: the
+  Riemann invariants carry the relative normal velocity. Rigid motion moves
+  the far boundary with the body: pitching 2.4 deg at k = 0.08 about the
+  quarter chord, a boundary 100 chords out moves at up to 0.68 `U_inf`, so
+  the relative form is not optional. The point-vortex far field stays
+  refused in time-accurate runs (it already is). A symmetry plane normal to
+  the pitch axis (a 3D half wing) has `w . n = 0`: unchanged.
+- **Implicit solver.** The first-order Jacobian is the JVP of the
+  first-order residual built at the same pose, so it has the grid velocity
+  with no extra code. The pseudo-time term and the line preconditioner take
+  `|V . S - w . S| + a |S|`: `face_wave_speeds` gains the per-face grid
+  flux, from the same `M_f`. With `w . S = 0` (no motion) everything is
+  bitwise today's.
+- **Forces and moments.** Computed from the body-basis state on the
+  static walls, they are body-axis forces; projected on the body-basis
+  freestream `R^T V_inf` they give wind-axis CL and CD directly (the
+  projection is rotation-invariant), so `post/forces.py` needs the rotated
+  state and freestream, nothing else. The moment is about the pivot, which
+  moves with the body: `moment_centre` given in the reference position is
+  the same body point at every time; CM about the spanwise axis is
+  invariant under the pitch rotation. A 2-DOF section wants the moment
+  about the elastic axis: the same thing with the pivot there.
+- **The two properties.** The motion parameters (mean and amplitude of
+  pitch, plunge amplitude, angular frequency, pivot, phase) are one traced
+  pytree, like the freestream: `jax.vmap` maps a batch of motions on one
+  compilation, `jax.jvp` reaches the frequency and amplitudes. The law is
+  `theta = theta_m + theta_0 sin(omega t + phi)`, `h = h_0 sin(omega t)`
+  along the vertical (y in 2D, z in 3D): smooth in every parameter, no
+  branch; its derivatives grow like `t` in `omega` (a phase), as they must.
+  The time of the step is carried by the unsteady state as `dt` is
+  (`t^n+1 = t0 + (n+1) dt`, traced). The motion type is a registry resolved
+  before tracing: `none` passes no pose, and the static path, its compiled
+  code and its results are unchanged bitwise. Started from a steady
+  solution at `theta_m`, the grid velocity jumps at `t = 0` (`theta_dot(0)
+  = theta_0 omega`); a smooth ramp can be added later as another registry
+  entry if the start-up transient matters.
+- **2D and 3D, multi-block.** One code: `R` is 2x2 about z, or 3x3 about
+  y in 3D; `M_f` is computed for the canvas faces of the atlas (ghost tiles
+  included, from the same linearly extended nodes as their area vectors),
+  so the multi-block canvas needs nothing new. Interfaces copy Cartesian
+  velocities: in the body basis every block turns together, so a copy is
+  still right.
+- **Later physics on the same pieces.** The 2-DOF typical section makes
+  `(h, theta)` and their rates a state advanced with the flow (the pose is
+  an argument of the residual already). A gust by the field-velocity
+  method (Parameswaran and Baeder, J. Aircraft 34 (1997) 131-133) is a
+  prescribed velocity added to `w`. A deforming mesh (an elastic 3D wing)
+  adds genuine ALE terms on top of the body basis: moving reference nodes,
+  metrics recomputed in the step and swept-volume grid fluxes (the DGCL);
+  the grid flux, face-frame flux and moving-wall conditions are the ones
+  built here.
+- **Case keys** (case.json, section `motion`): `type` (`none`,
+  `pitch_plunge`), `pitch_mean_deg`, `pitch_amplitude_deg`,
+  `plunge_amplitude` (grid length units), `reduced_frequency`
+  `k = omega L / (2 U_inf)` with `L = domain.reference_length`, `pivot`
+  (`[x, y]` or `[x, y, z]`, default the quarter chord), `phase_deg` (pitch
+  ahead of plunge). The incidence the body sees is `freestream.alpha_deg +
+  theta(t)`. In the solver's time unit `L/a_inf`, `omega = 2 k M / L`.
+  A motion other than `none` needs `time_model` `implicit_unsteady`.
+- **Verification and validation, in order.** (1) The law against its
+  analytic derivatives; `M_f` cell sums zero to round-off on a 2D O-grid and
+  a warped 3D block (the GCL at the metric level). (2) Free-stream
+  preservation: a uniform stream on a grid pitching and plunging stays
+  uniform to round-off over many BDF2 steps (the full residual, walls and
+  far field included). (3) Galilean check: pure constant-velocity plunge
+  equals the fixed grid at the freestream `V_inf - h_dot`. (4) Limiter
+  `none`: the body-basis residual equals the residual on the moved grid to
+  round-off. (5) BDF2 temporal order on a pitching airfoil. (6) Small
+  amplitude, low Mach, against Theodorsen's lift and moment (Theodorsen,
+  NACA Report 496 (1935)). (7) Validation: AGARD R-702 NACA 0012 pitching
+  about the quarter chord (Landon, AGARD Report 702 (1982), dataset 3), as
+  tabulated in open papers: CT1, M 0.6, `alpha = 2.89 + 2.41 sin(omega t)`
+  deg, k 0.0808, Re 4.8e6; CT5, M 0.755, `alpha = 0.016 + 2.51 sin(omega
+  t)` deg, k 0.0814, Re 5.5e6 (Euler is the usual comparison for CT5). The
+  values are to be checked against the report before a validation case is
+  committed, and the data's licence stated in its README.
+- **Order of implementation**, a commit and its tests each: the motion law,
+  its registry and the case section; the face moments `M_f` and the moved
+  metrics (reference for test 4); the face-frame flux and the moving-wall
+  and far-field conditions, with the pose an optional argument of the
+  residual (tests 2-4); the wave speeds; the pose in the unsteady state and
+  `make_time_stepper`, forces in wind axes, snapshots on the moved nodes
+  (tests 5-6, then the motion is accepted by runs); the AGARD cases.
 
 - **Force-based stopping is the default** (`convergence.forces_tol` 1e-4,
   the gallery's settledness bar, applied to CL, CD and CM). On the M6 1.08M
