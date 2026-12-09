@@ -135,6 +135,8 @@ could leave the valid range first: `alpha_deg` beyond 30 deg either way,
 `update_interval`, rounded up) above 60 deg, or, swept, an in-plane Mach
 number of 1 or more at 30 deg plus those corrections (Mach 1.3 at 45 deg
 of sweep reaches 1 near 25 deg).
+Without `target_cl` the `fixed_lift` section is checked but ignored, so
+`--set case.freestream.target_cl=null` runs the same case at `alpha_deg`.
 Not implemented: `jaxrans sweep` and `--devices` with more than one
 device. A restart (`--restart`) starts again from `alpha_deg`: set it to
 the incidence found.

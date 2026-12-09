@@ -190,13 +190,12 @@ RENAMED = {("freestream", "temperature"): "freestream.temperature_K, in kelvin (
 def _fixed_lift(case_doc: dict, numerical_doc: dict, solver: str) -> FixedLiftConfig | None:
     """``freestream.target_cl`` (type-checked by ``_flow``) with the
     ``fixed_lift`` settings, the update interval by default the ``solver``'s;
-    ``None`` without a target, where the settings section is refused."""
+    ``None`` without a target, the settings then checked but unused (so
+    ``--set case.freestream.target_cl=null`` turns a fixed-lift case into a
+    plain one)."""
     target = case_doc["freestream"].get("target_cl")
-    given = "fixed_lift" in numerical_doc
     settings = _values(_section(numerical_doc, NUMERICAL_FILE, "fixed_lift"), NUMERICAL_FILE, "fixed_lift")
     if target is None:
-        if given:
-            raise CaseError("'fixed_lift' given without 'freestream.target_cl' (the lift to run at)")
         return None
     interval = settings["update_interval"]
     try:

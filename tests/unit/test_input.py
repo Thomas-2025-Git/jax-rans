@@ -98,10 +98,18 @@ def test_the_update_interval_defaults_to_the_solvers(solver, interval) -> None:
     assert parse_case(case, numerical).fixed_lift.update_interval == 40
 
 
-def test_fixed_lift_settings_without_a_target_are_an_error() -> None:
+def test_fixed_lift_settings_without_a_target_are_checked_and_ignored() -> None:
+    """So ``--set case.freestream.target_cl=null`` makes a fixed-lift case a
+    plain one (a sweep asks for it)."""
     case, numerical = minimal()
-    numerical["fixed_lift"] = {"lift_slope": 0.11}
-    with pytest.raises(CaseError, match="'fixed_lift' given without 'freestream.target_cl'"):
+    case["freestream"].update(alpha_deg=2.0, target_cl=0.3)
+    numerical["fixed_lift"] = {"lift_slope": 0.11, "update_interval": 10}
+    docs = {"case": case, "numerical": numerical}
+    apply_override(docs, "case.freestream.target_cl=null")
+    parsed = parse_case(docs["case"], docs["numerical"])
+    assert parsed.fixed_lift is None and parsed.flow.alpha_deg == 2.0
+    numerical["fixed_lift"] = {"lift_slope": "steep"}
+    with pytest.raises(CaseError, match="fixed_lift.lift_slope' must be a number"):
         parse_case(case, numerical)
 
 
