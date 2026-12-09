@@ -283,6 +283,13 @@ axis (z in 2D, y in 3D), pivot `c`, rotation `R(theta)`; a node moves as
   residual (tests 2-4); the wave speeds; the pose in the unsteady state and
   `make_time_stepper`, forces in wind axes, snapshots on the moved nodes
   (tests 5-6, then the motion is accepted by runs); the AGARD cases.
+- **Built so far.** The law, its registry and the case section (a moving
+  case is parsed, and refused by `make_time_stepper` until it is applied);
+  `face_moments`, `moved_metrics` and the grid fluxes; the face-frame flux
+  (`riemann.in_face_frame`); the moving-face conditions
+  (`Conditions.face_velocity`); the residual at a pose (`make_residual(frame=)`),
+  on one device, unswept, tested on a 2D grid. Still static under a
+  `frame`: the local time step and the wave speeds of the implicit path.
 
 - **Force-based stopping is the default** (`convergence.forces_tol` 1e-4,
   the gallery's settledness bar, applied to CL, CD and CM). On the M6 1.08M

@@ -13,6 +13,15 @@ index axes, ``components`` entries per vector (velocity rows, face vectors),
 3 on the 2D grid of a swept flow (``mesh.atlas.lift_atlas``), where the face
 vectors and gradients have a zero spanwise component and the spanwise
 velocity is carried as a third component with no derivative along it.
+
+On a grid in prescribed rigid motion (``frame``, mesh/motion.py) the residual
+is the moving-grid (ALE) one, ``sum_faces (F - U w) . S`` with conserved
+variables in the inertial frame, evaluated in the body basis on the static
+grid: momentum turned to the body basis, fluxes in each face's frame
+(``riemann.in_face_frame``) with the exact grid fluxes of the motion, the
+conditions of moving faces, the freestream turned too, and the residual's
+momentum turned back. Every metric stays the static array it is at rest
+(docs/dev/notes.md, section ``mesh/motion.py``).
 """
 
 from __future__ import annotations
@@ -33,13 +42,16 @@ from ..core.state import (
 from ..mesh.atlas import Atlas, build_atlas, lift_atlas
 from ..mesh.block import Grid
 from ..mesh.mesh import wall_distance
+from ..mesh.motion import (
+    Frame, body_grid_fluxes, body_velocity, canvas_face_geometry, face_velocities, rotation,
+)
 from ..physics import euler, navier_stokes
 from ..physics.navier_stokes import Viscosity
 from ..physics.spalart_allmaras import SAModel, qcr_stress
 from . import boundary as bc
 from . import gradients, reconstruction, turbulence
 from .limiters import get_limiter
-from .riemann import get_flux
+from .riemann import get_flux, in_face_frame
 from .slabs import SlabAtlas, fill_ghosts as slab_fill_ghosts, slab_stencil
 
 
@@ -55,10 +67,12 @@ def block_residual(
     padded: Array, grid: Grid, centres: Array | None, distance: Array | None, *,
     flux: Callable, limiter: Callable, gamma: float, n_ghost: int, first_order: bool,
     viscosity: Viscosity | None, model: SAModel | None, kappa: float = 0.0,
+    face_velocities: tuple[Array, ...] | None = None,
 ) -> Array:
     """Net flux of every cell of ``grid`` from its ghosted primitive state
     ``(nvar, *(shape + 2g))``; ``centres`` (cell centres with one ghost
-    layer, ``(d, *(shape + 2))``) are needed when viscous."""
+    layer, ``(d, *(shape + 2))``) are needed when viscous; ``face_velocities``
+    per family, on a moving grid, take each flux in its face's frame."""
     dim, shape, nv = grid.dim, grid.shape, grid.components
     rows = Rows(nv)
     flow_rows = padded[:rows.n_flow]
@@ -68,7 +82,11 @@ def block_residual(
             return reconstruction.first_order_faces(flow_rows, n_ghost, shape, axis)
         return reconstruction.face_states(flow_rows, n_ghost, shape, limiter, axis, kappa)
 
-    fluxes = [flux(*reconstruct(a), s, gamma) for a, s in enumerate(grid.faces)]   # (d+2, *face shape)
+    if face_velocities is None:
+        fluxes = [flux(*reconstruct(a), s, gamma) for a, s in enumerate(grid.faces)]   # (d+2, *face shape)
+    else:
+        fluxes = [in_face_frame(flux, *reconstruct(a), s, gamma, w)
+                  for a, (s, w) in enumerate(zip(grid.faces, face_velocities))]
     sa_row = None
     if viscosity is not None:
         g = n_ghost - 1
@@ -124,11 +142,13 @@ def viscous_fluxes(
     return tuple(flux(a, grad, s, eddy) for a, (grad, s, eddy) in enumerate(zip(grads, grid.faces, eddies)))
 
 
-def spectral_radius(q: Array, s: Array, gamma: float) -> Array:
+def spectral_radius(q: Array, s: Array, gamma: float, grid_flux: Array | None = None) -> Array:
     """``|V . S| + a |S|``: the one wave speed of the time step, the
-    pseudo-time term and the preconditioner."""
+    pseudo-time term and the preconditioner; on a moving face of grid flux
+    ``w . S``, ``|V . S - w . S| + a |S|``."""
     rho, velocity, p = split(q, s.shape[0])
-    return jnp.abs(dot(velocity, s)) + euler.sound_speed(rho, p, gamma) * magnitude(s)
+    normal = dot(velocity, s) if grid_flux is None else dot(velocity, s) - grid_flux
+    return jnp.abs(normal) + euler.sound_speed(rho, p, gamma) * magnitude(s)
 
 
 def lower_upper(f: Array, axis: int) -> tuple[Array, Array]:
@@ -167,18 +187,20 @@ def local_time_step(U: Array, grid: Grid, gamma: float, cfl: float,
 
 
 def face_wave_speeds(U: Array, atlas: Atlas, gamma: float,
-                     viscosity: Viscosity | None = None, model: SAModel | None = None
-                     ) -> tuple[Array, ...]:
+                     viscosity: Viscosity | None = None, model: SAModel | None = None,
+                     grid_fluxes: tuple[Array, ...] | None = None) -> tuple[Array, ...]:
     """``lambda`` on every canvas face, per family, from the face-averaged
     state: the dissipation scale of a first-order flux, which the implicit
     path's pseudo-time term and preconditioner use. Viscous: plus the
     thin-layer ``2 (gamma/Pr) mu |S|^2 / (rho V)``, ``V`` the two cells' mean
-    volume, with the eddy viscosity in RANS."""
+    volume, with the eddy viscosity in RANS. ``grid_fluxes``: those of a
+    moving grid, per family, ``U`` then in the body basis."""
     grid = atlas.grid
     nv = grid.components
     q = primitive_from_conservative(U, gamma, nv)
     q_faces = atlas.face_averages(q)
-    lambdas = tuple(spectral_radius(qf, s, gamma) for qf, s in zip(q_faces, grid.faces))
+    moving = (None,) * len(grid.faces) if grid_fluxes is None else grid_fluxes
+    lambdas = tuple(spectral_radius(qf, s, gamma, g) for qf, s, g in zip(q_faces, grid.faces, moving))
     if viscosity is None:
         return lambdas
     volumes = atlas.face_averages(grid.volume)
@@ -220,6 +242,8 @@ class ResidualOperator:
     viscosity: Viscosity | None = None
     model: SAModel | None = None
     distance: Array | None = None
+    moving: "_Moving | None" = None
+    """A grid in rigid motion (``make_residual(frame=)``), ``None`` at rest."""
 
     @property
     def grid(self) -> Grid:
@@ -240,7 +264,10 @@ class ResidualOperator:
         return jnp.sqrt(jnp.sum(weight * residual[variable] ** 2) / jnp.sum(weight))
 
     def wave_speeds(self, U: Array):
-        return face_wave_speeds(U, self.atlas, self.gamma, self.viscosity, self.model)
+        if self.moving is None:
+            return face_wave_speeds(U, self.atlas, self.gamma, self.viscosity, self.model)
+        return face_wave_speeds(turn_vectors(U, self.moving.rotation.T), self.atlas, self.gamma, self.viscosity,
+                                self.model, self.moving.grid_fluxes)
 
     def initial_state(self, dtype=jnp.float64) -> Array:
         """The freestream on every canvas cell."""
@@ -270,6 +297,40 @@ def swept_atlas(atlas: Atlas, flow: FlowConditions) -> Atlas:
     return atlas
 
 
+def turn_vectors(U: Array, matrix: Array) -> Array:
+    """``U`` (conservative or primitive, ``(nvar, ...)``) with its momentum or
+    velocity rows multiplied by ``matrix``."""
+    rows = Rows(matrix.shape[0])
+    return jnp.concatenate([U[:1], jnp.tensordot(matrix, U[rows.velocity], axes=1), U[rows.velocity.stop:]],
+                           axis=0)
+
+
+@dataclass(frozen=True)
+class _Moving:
+    """A frame's pieces, for the residual: the body's rotation, the velocity
+    of faces in the body basis (at boundary midpoints) and on every canvas
+    face (``mesh.motion.face_velocities``)."""
+
+    rotation: Array
+    velocity: Callable[[Array], Array]
+    face_velocities: tuple[Array, ...]
+    grid_fluxes: tuple[Array, ...]
+
+
+def _moving(atlas: Atlas, frame: Frame, dtype) -> _Moving:
+    if isinstance(atlas, SlabAtlas) or atlas.components != atlas.dim:
+        raise NotImplementedError("a moving grid is implemented on one device, unswept")
+    moments, centres = canvas_face_geometry(atlas)
+    faces = atlas.grid.faces
+    fluxes = body_grid_fluxes(faces, tuple(jnp.asarray(m, dtype=dtype) for m in moments), frame.pose, frame.pivot)
+
+    def velocity(x: Array) -> Array:
+        return body_velocity(x, frame.pose, frame.pivot)
+
+    w = face_velocities(tuple(jnp.asarray(c, dtype=dtype) for c in centres), faces, fluxes, velocity)
+    return _Moving(rotation(frame.pose.theta, atlas.dim).astype(dtype), velocity, w, fluxes)
+
+
 def make_residual(
     grid: Atlas | Grid | tuple[Grid, ...],
     flow: FlowConditions,
@@ -278,6 +339,7 @@ def make_residual(
     freestream: Array | None = None,
     distance: Array | None = None,
     mu_inf: Array | None = None,
+    frame: Frame | None = None,
 ) -> ResidualOperator:
     """The residual of one case. A ``Grid`` or a mesh is packed into an atlas.
 
@@ -285,7 +347,11 @@ def make_residual(
     ``M / Re``, and may be traced (a polar maps the step over the freestream,
     a sensitivity differentiates both); ``distance`` is a precomputed
     wall-distance canvas (with SA). Registries are resolved here, before tracing.
-    A swept ``flow`` lifts the atlas (``mesh.atlas.lift_atlas``).
+    A swept ``flow`` lifts the atlas (``mesh.atlas.lift_atlas``). ``frame``,
+    possibly traced, is the pose of a grid in rigid motion: the residual is
+    then the moving grid's (module docstring), and so are the wave speeds of
+    the implicit path; the explicit path's ``time_step`` is still that of
+    the grid at rest.
     """
     atlas = grid if isinstance(grid, Atlas) else build_atlas(grid, numerics.n_ghost)
     atlas = swept_atlas(atlas, flow)
@@ -309,8 +375,10 @@ def make_residual(
     flux, limiter = get_flux(numerics.flux), get_limiter(numerics.limiter)
     U_0 = uniform_canvas(q_inf, canvas, gamma, dtype)
 
+    moving = None if frame is None else _moving(atlas, frame, dtype)
     stencil = partial(block_residual, flux=flux, limiter=limiter, gamma=gamma, n_ghost=g,
-                      first_order=first_order, viscosity=viscosity, model=model, kappa=numerics.kappa)
+                      first_order=first_order, viscosity=viscosity, model=model, kappa=numerics.kappa,
+                      face_velocities=None if moving is None else moving.face_velocities)
     if isinstance(atlas, SlabAtlas):        # split over devices: numerics/slabs.py
         slab = slab_stencil(atlas, distance, stencil)
 
@@ -322,13 +390,20 @@ def make_residual(
             return stencil(padded, canvas, atlas.centres, distance)
 
     def residual(U: Array) -> Array:
-        q = primitive_from_conservative(U, gamma, nv)
-        conditions = bc.Conditions(q_inf, gamma, far_field(q, atlas, q_inf, gamma))
-        return jnp.where(atlas.interior, net_flux(q, conditions), U - U_0)
+        if moving is None:
+            q = primitive_from_conservative(U, gamma, nv)
+            conditions = bc.Conditions(q_inf, gamma, far_field(q, atlas, q_inf, gamma))
+            return jnp.where(atlas.interior, net_flux(q, conditions), U - U_0)
+        R = moving.rotation
+        q = primitive_from_conservative(turn_vectors(U, R.T), gamma, nv)
+        q_body = turn_vectors(q_inf, R.T)
+        conditions = bc.Conditions(q_body, gamma, far_field(q, atlas, q_body, gamma), moving.velocity)
+        return jnp.where(atlas.interior, turn_vectors(net_flux(q, conditions), R), U - U_0)
 
     return ResidualOperator(
         residual=residual,
         time_step=partial(local_time_step, grid=canvas, gamma=gamma, cfl=numerics.cfl,
                           viscosity=viscosity, model=model),
         atlas=atlas, q_inf=q_inf, gamma=gamma, viscosity=viscosity, model=model, distance=distance,
+        moving=moving,
     )

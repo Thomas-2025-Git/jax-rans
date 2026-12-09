@@ -201,3 +201,25 @@ def hllc_flux(qL: Array, qR: Array, s: Array, gamma: float) -> Array:
 def _to_conservative(q: Array, gamma: float, dim: int) -> Array:
     """Stacked primitive ``(d+2, ...)`` to stacked conservative."""
     return primitive_to_conservative(*split(q, dim), gamma)
+
+
+def in_face_frame(flux: NumericalFlux, qL: Array, qR: Array, s: Array, gamma: float, w: Array) -> Array:
+    """The flux through a face moving at ``w (d, ...)`` (a moving grid,
+    mesh/motion.py): ``flux`` of the states seen from the face, velocities
+    ``V - w``, then boosted back, as every flux here is Galilean-invariant:
+
+        mass  F'_rho,   momentum  F'_m + w F'_rho,   energy  F'_E + w . F'_m + |w|^2 F'_rho / 2
+
+    Upwinding follows the velocity relative to the face, and for equal
+    states the result is ``F(q) . S - U (w . S)`` exactly. ``w = 0`` returns
+    ``flux(qL, qR, s, gamma)`` bitwise."""
+    dim = s.shape[0]
+
+    def relative(q):
+        rho, velocity, p = split(q, dim)
+        return jnp.concatenate([rho[None], velocity - w, p[None]], axis=0)
+
+    F = flux(relative(qL), relative(qR), s, gamma)
+    mass, momentum, energy = split(F, dim)
+    return jnp.concatenate([mass[None], momentum + w * mass[None],
+                            (energy + dot(w, momentum) + 0.5 * dot(w, w) * mass)[None]], axis=0)

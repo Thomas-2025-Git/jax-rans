@@ -10,6 +10,13 @@ the cell on the face otherwise) and of the face's outward unit normal and
 midpoint. Interfaces are not conditions: their ghosts are copies of the
 partner cells, made by the atlas gather (mesh/atlas.py). Velocities are
 global Cartesian, so a copy is right with no sign change.
+
+On a moving grid (mesh/motion.py) ``Conditions.face_velocity`` gives the
+velocity ``w`` of the faces: walls and symmetry planes mirror the velocity
+relative to the face (no-slip: the face velocity is ``w``), and the far
+field takes the Riemann invariants of the states seen from the face, so the
+in- and outflow are relative to a moving outer boundary. Without it (the
+grid at rest) every condition is bitwise what it was.
 """
 
 from __future__ import annotations
@@ -49,6 +56,9 @@ class Conditions:
     q_inf: Array
     gamma: float
     reference: Reference
+    face_velocity: Callable[[Array], Array] | None = None
+    """A moving grid's velocity at face midpoints, ``(d, n) -> (d, n)``;
+    ``None``: at rest."""
 
 
 def mirror_velocity(velocity: Array, n: Array) -> Array:
@@ -61,6 +71,24 @@ def _with_scalars(flow: Array, scalars: Array) -> Array:
     return jnp.concatenate([flow, scalars], axis=0)
 
 
+def _face_velocity(face: Face, c: Conditions) -> Array | None:
+    return None if c.face_velocity is None else c.face_velocity(face.midpoint)
+
+
+def _mirror(velocity: Array, face: Face, c: Conditions) -> Array:
+    """``mirror_velocity``, of the velocity relative to a moving face."""
+    w = _face_velocity(face, c)
+    if w is None:
+        return mirror_velocity(velocity, face.normal)
+    return mirror_velocity(velocity - w, face.normal) + w
+
+
+def _boost(q: Array, w: Array) -> Array:
+    """``q`` with ``w`` added to its velocity."""
+    rows = Rows(w.shape[0])
+    return jnp.concatenate([q[:1], q[rows.velocity] + w, q[rows.velocity.stop:]], axis=0)
+
+
 # --- One function per boundary kind: (cell state (nvar, n), face, conditions) -> ghost ---
 
 
@@ -69,7 +97,7 @@ def slip_wall(q: Array, face: Face, c: Conditions) -> Array:
     gradient), velocity mirrored (zero normal velocity on the face), scalars
     negated (zero on the wall)."""
     rho, velocity, p = split(q, face.dim)
-    flow = stack_primitive(rho, mirror_velocity(velocity, face.normal), p)
+    flow = stack_primitive(rho, _mirror(velocity, face, c), p)
     return _with_scalars(flow, -q[Rows(face.dim).n_flow:])
 
 
@@ -78,13 +106,15 @@ def no_slip_wall(q: Array, face: Face, c: Conditions) -> Array:
     exactly zero; density and pressure copied, so temperature too (zero heat
     flux); scalars negated (``nu~`` zero on the wall)."""
     rho, velocity, p = split(q, face.dim)
-    return _with_scalars(stack_primitive(rho, -velocity, p), -q[Rows(face.dim).n_flow:])
+    w = _face_velocity(face, c)
+    ghost = -velocity if w is None else 2.0 * w - velocity
+    return _with_scalars(stack_primitive(rho, ghost, p), -q[Rows(face.dim).n_flow:])
 
 
 def symmetry(q: Array, face: Face, c: Conditions) -> Array:
     """The slip-wall mirror with passive scalars copied, not negated."""
     rho, velocity, p = split(q, face.dim)
-    flow = stack_primitive(rho, mirror_velocity(velocity, face.normal), p)
+    flow = stack_primitive(rho, _mirror(velocity, face, c), p)
     return _with_scalars(flow, q[Rows(face.dim).n_flow:])
 
 
@@ -123,8 +153,12 @@ def characteristic_state(edge: Array, n: Array, q_inf: Array, gamma: float) -> A
 
 
 def far_field(q: Array, face: Face, c: Conditions) -> Array:
-    """``characteristic_state`` against the far-field reference at the face."""
-    return characteristic_state(q, face.normal, c.reference(face.midpoint), c.gamma)
+    """``characteristic_state`` against the far-field reference at the face;
+    on a moving face, of both states seen from the face."""
+    reference, w = c.reference(face.midpoint), _face_velocity(face, c)
+    if w is None:
+        return characteristic_state(q, face.normal, reference, c.gamma)
+    return _boost(characteristic_state(_boost(q, -w), face.normal, _boost(reference, -w), c.gamma), w)
 
 
 def total_condition_inflow(edge: Array, q_inf: Array, gamma: float, dim: int) -> Array:
