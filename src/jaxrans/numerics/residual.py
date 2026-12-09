@@ -220,6 +220,10 @@ class ResidualOperator:
     viscosity: Viscosity | None = None
     model: SAModel | None = None
     distance: Array | None = None
+    ghost_filled: Callable[[Array], Array] | None = None
+    """``U -> q``: the primitive canvas with every ghost cell set by the
+    boundary conditions, as the residual reads it (cell gradients of the
+    written fields, post/fields.py)."""
 
     @property
     def grid(self) -> Grid:
@@ -312,23 +316,25 @@ def make_residual(
     stencil = partial(block_residual, flux=flux, limiter=limiter, gamma=gamma, n_ghost=g,
                       first_order=first_order, viscosity=viscosity, model=model, kappa=numerics.kappa)
     if isinstance(atlas, SlabAtlas):        # split over devices: numerics/slabs.py
-        slab = slab_stencil(atlas, distance, stencil)
-
-        def net_flux(q: Array, conditions: bc.Conditions) -> Array:
-            return slab(slab_fill_ghosts(q, atlas, conditions))
+        fill, net_flux = slab_fill_ghosts, slab_stencil(atlas, distance, stencil)
     else:
-        def net_flux(q: Array, conditions: bc.Conditions) -> Array:
-            padded = jnp.pad(bc.fill_ghosts(q, atlas, conditions), ((0, 0),) + ((g, g),) * dim, mode="edge")
+        fill = bc.fill_ghosts
+
+        def net_flux(filled: Array) -> Array:
+            padded = jnp.pad(filled, ((0, 0),) + ((g, g),) * dim, mode="edge")
             return stencil(padded, canvas, atlas.centres, distance)
 
-    def residual(U: Array) -> Array:
+    def ghost_filled(U: Array) -> Array:
         q = primitive_from_conservative(U, gamma, nv)
-        conditions = bc.Conditions(q_inf, gamma, far_field(q, atlas, q_inf, gamma))
-        return jnp.where(atlas.interior, net_flux(q, conditions), U - U_0)
+        return fill(q, atlas, bc.Conditions(q_inf, gamma, far_field(q, atlas, q_inf, gamma)))
+
+    def residual(U: Array) -> Array:
+        return jnp.where(atlas.interior, net_flux(ghost_filled(U)), U - U_0)
 
     return ResidualOperator(
         residual=residual,
         time_step=partial(local_time_step, grid=canvas, gamma=gamma, cfl=numerics.cfl,
                           viscosity=viscosity, model=model),
         atlas=atlas, q_inf=q_inf, gamma=gamma, viscosity=viscosity, model=model, distance=distance,
+        ghost_filled=ghost_filled,
     )

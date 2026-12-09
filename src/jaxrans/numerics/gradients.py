@@ -95,6 +95,22 @@ def face_gradients(phi: Array, centres: Array) -> tuple[Array, ...]:
     return tuple(out)
 
 
+def cell_gradients(phi: Array, centres: Array) -> Array:
+    """Per cell, the gradient ``(d, nvar, *shape)`` of ``phi`` (arguments as
+    ``face_gradients``): the mean of the face gradients on its ``2d`` faces.
+    Each is exact for a linear field, so the mean is; it is the viscous
+    flux's own operator, ghosts and all, where a separate least-squares or
+    Green-Gauss cell gradient would need its own boundary treatment."""
+    grads = face_gradients(phi, centres)
+    total = None
+    for a, G in enumerate(grads):
+        lo, hi = [slice(None)] * G.ndim, [slice(None)] * G.ndim
+        lo[2 + a], hi[2 + a] = slice(0, -1), slice(1, None)
+        pair = G[tuple(lo)] + G[tuple(hi)]
+        total = pair if total is None else total + pair
+    return total / (2 * len(grads))
+
+
 def pad_directions(grads: tuple[Array, ...], components: int) -> tuple[Array, ...]:
     """Face gradients ``(d, nvar, ...)`` with zero rows appended up to
     ``components`` directions: on a swept flow's 2D grid (2.5D) nothing varies
