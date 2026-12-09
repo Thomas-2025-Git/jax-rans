@@ -239,14 +239,15 @@ def make_fixed_lift_stepper(case: Case, grid: Atlas, initial: Array | None = Non
                             ) -> tuple[Callable, FixedLiftState]:
     """``(step, initial state)`` of a run at the target lift
     ``case.fixed_lift`` (solvers/fixed_lift.py), from the incidence
-    ``case.flow.alpha_deg``. The step builds the freestream from the carried
-    incidence, takes one step of the case's path there (``make_stepper``,
-    forces included), then corrects the incidence from the CL it reports.
-    Ghosts and canvas gaps hold the freestream (their residual is ``U -
-    U_0``, ``numerics/residual.py``): after a correction they take the new
-    one, as a continued sweep point does (``warm_start``). The incidence,
-    the target and the counter are traced, so ``jax.vmap`` maps the step
-    over a batch of targets (``state.target_cl``)."""
+    ``case.flow.alpha_deg``. The step first corrects the carried incidence
+    from the CL the step before reported (when due), then takes one step of
+    the case's path there (``make_stepper``, forces included): the state's
+    incidence is always the one its field was advanced at. Ghosts and
+    canvas gaps hold the freestream (their residual is ``U - U_0``,
+    ``numerics/residual.py``): they take the corrected one before the
+    advance, as a continued sweep point does (``warm_start``). The
+    incidence, the target and the counter are traced, so ``jax.vmap`` maps
+    the step over a batch of targets (``state.target_cl``)."""
     flow, numerics, config = case.flow, case.numerics, case.fixed_lift
     components = swept_atlas(grid, flow).components
     distance = make_residual(grid, flow, numerics).distance        # once, not per trace
@@ -259,13 +260,11 @@ def make_fixed_lift_stepper(case: Case, grid: Atlas, initial: Array | None = Non
         return make_stepper(case, grid, freestream=freestream(alpha_deg), distance=distance, monitors=True)
 
     def step(state: FixedLiftState) -> tuple[FixedLiftState, Monitors]:
-        advanced, report = at(state.alpha_deg)[0](state.inner)
-        count = state.count + 1
-        alpha = correct_incidence(state.alpha_deg, report.cl, state.target_cl, count, config)
-        fresh = make_residual(grid, flow, numerics, freestream=freestream(alpha),
-                              distance=distance).initial_state(numerics.dtype)
-        advanced = advanced._replace(U=warm_start(fresh, advanced.U, grid))
-        return FixedLiftState(advanced, alpha, state.target_cl, count), report
+        alpha = correct_incidence(state.alpha_deg, state.cl, state.target_cl, state.count, config)
+        advance, fresh = at(alpha)                  # fresh: the freestream start at alpha
+        inner = state.inner._replace(U=warm_start(fresh.U, state.inner.U, grid))
+        advanced, report = advance(inner)
+        return FixedLiftState(advanced, alpha, state.target_cl, state.count + 1, report.cl), report
 
     alpha = jnp.asarray(flow.alpha_deg, dtype=numerics.dtype)
     inner = make_stepper(case, grid, freestream=freestream(alpha), distance=distance, initial=initial)[1]

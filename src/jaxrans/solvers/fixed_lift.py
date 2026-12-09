@@ -21,6 +21,14 @@ Choices, and what was rejected:
   ``jax.vmap`` maps one step over a batch of targets and nothing returns to
   the host between corrections. An update on the host between blocks was
   rejected: it ties the update to ``block_iters`` and cannot be vmapped.
+* **At the start of a step, from the CL of the step before.** The state
+  carries that CL, and a step first corrects the incidence (when due),
+  resets the ghosts to the new freestream, then advances there. So the
+  incidence in the state is always the one its field was advanced at, at
+  any block end. Correcting after the advance instead left a block that
+  ends on a correction with a field one correction behind its incidence:
+  forces, outputs and the next grid were taken at an incidence the field
+  never saw. The sequence of incidences and fields is the same.
 * **A fixed slope, not Newton on the exact derivative.** ``sensitivity``
   gives the exact dCL/dalpha of a converged solution, at the price of one
   linear solve per update, and on an unconverged field it is no better than
@@ -61,28 +69,31 @@ solution past it means little; 30 deg also stays far inside the
 
 class FixedLiftState(NamedTuple):
     """A fixed-lift run's state: the inner solver's state (``inner``), the
-    incidence in degrees, the target CL and the iterations taken, all
-    traced (each gains the batch axis of a batch)."""
+    incidence in degrees its field was advanced at, the target CL, the
+    iterations taken and the CL after the last of them, all traced (each
+    gains the batch axis of a batch)."""
 
     inner: Any
     alpha_deg: Array
     target_cl: Array
     count: Array
+    cl: Array
 
 
 def correct_incidence(alpha_deg: Array, cl: Array, target_cl: Array, count: Array,
                       config: FixedLiftConfig) -> Array:
-    """The incidence after iteration ``count`` (the iterations taken, this
-    one included) at lift ``cl``: corrected when ``count`` is a multiple of
-    ``config.update_interval``, unchanged otherwise. Smooth in ``alpha_deg``,
-    ``cl`` and ``target_cl``."""
+    """The incidence for the iteration after ``count`` taken, the last one
+    ending at lift ``cl``: corrected when ``count`` is a positive multiple
+    of ``config.update_interval``, unchanged otherwise. Smooth in
+    ``alpha_deg``, ``cl`` and ``target_cl``."""
     bound = config.max_step_deg
     correction = bound * jnp.tanh((target_cl - cl) / config.lift_slope / bound)
-    due = jnp.remainder(count, config.update_interval) == 0
+    due = (count > 0) & (jnp.remainder(count, config.update_interval) == 0)
     return alpha_deg + jnp.where(due, correction, jnp.zeros_like(correction))
 
 
 def initial_state(inner: Any, alpha_deg: float, target_cl: float, dtype=jnp.float64) -> FixedLiftState:
-    """``inner`` at incidence ``alpha_deg`` with ``target_cl``, no iteration taken."""
+    """``inner`` at incidence ``alpha_deg`` with ``target_cl``, no iteration
+    taken (no CL yet: the first correction comes after ``update_interval``)."""
     return FixedLiftState(inner, jnp.asarray(alpha_deg, dtype=dtype), jnp.asarray(target_cl, dtype=dtype),
-                          jnp.zeros((), dtype=jnp.int32))
+                          jnp.zeros((), dtype=jnp.int32), jnp.zeros((), dtype=dtype))

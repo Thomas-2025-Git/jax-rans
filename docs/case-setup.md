@@ -119,7 +119,8 @@ which is why its default depends on the solver.
   500, CL is within 1e-6 from iteration 12285, as early as a plain run at
   the final incidence (12331).
 
-The result is at the incidence found: `summary.json` has `flow.alpha_deg`
+The result is at the incidence found, the one its field was last advanced
+at, whenever the run stops: `summary.json` has `flow.alpha_deg`
 and a `fixed_lift` record (target, incidence found and started from, CL
 error left, the settings), and `jaxrans run` prints the incidence after the
 forces. With grid sequencing each grid starts from the incidence the

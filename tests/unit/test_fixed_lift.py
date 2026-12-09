@@ -37,7 +37,7 @@ def documents(freestream: dict | None = None, numerical: dict | None = None) -> 
 
 
 def test_the_incidence_is_unchanged_between_updates() -> None:
-    for count in (1, 7, 24, 26, 49):
+    for count in (0, 1, 7, 24, 26, 49):            # 0: no iteration taken, no CL yet
         assert correct_incidence(jnp.asarray(1.5), jnp.asarray(0.1), TARGET, count, CONFIG) == 1.5
 
 
@@ -136,11 +136,11 @@ def test_a_plain_run_writes_no_fixed_lift_record(runs, tmp_path) -> None:
 @pytest.mark.parametrize("solver", ["explicit", "implicit"])
 def test_the_step_maps_over_a_batch_of_targets(solver) -> None:
     """The fixed-lift step under ``jax.jit(jax.vmap(...))`` over two targets,
-    three updates long, gives each target's own run: the state to 1e-12
+    thirty steps (two corrections) long, gives each target's own run: the state to 1e-12
     relative. Implicit, the batched and the single executables differ in
     the last bits inside GMRES: the field still agrees to 1e-12, the CFL (a
     product of residual ratios) to 3e-11 and the incidence to 5e-12 (CL
-    near zero, its round-off over the slope); those to 1e-10."""
+    near zero, its round-off over the slope) and so the CL; those to 1e-10."""
     from jaxrans.simulation import make_fixed_lift_stepper
 
     case = parse_case(*documents(numerical={"time_integration": {"solver": solver},
@@ -161,7 +161,8 @@ def test_the_step_maps_over_a_batch_of_targets(solver) -> None:
             got, want = getattr(batched, name), getattr(single, name)
             pairs = (zip(got._fields, got, want) if name == "inner" else [(name, got, want)])
             for field, a, b in pairs:
-                tol = 1e-10 if field in control or (solver == "implicit" and field == "alpha_deg") else 1e-12
+                tol = 1e-10 if field in control or (solver == "implicit" and field in ("alpha_deg", "cl")) \
+                    else 1e-12
                 np.testing.assert_allclose(np.asarray(a)[k], np.asarray(b), rtol=tol,
                                            atol=tol * float(np.max(np.abs(np.asarray(b)))), err_msg=field)
     assert abs(float(singles[0].alpha_deg) - float(singles[1].alpha_deg)) > 0.1
@@ -185,6 +186,31 @@ def test_the_ghosts_follow_the_incidence() -> None:
     assert outside.any()
     np.testing.assert_allclose(np.asarray(state.inner.U)[:, outside], np.asarray(fresh)[:, outside],
                                rtol=1e-14, atol=1e-15)
+
+
+def test_a_block_ending_on_a_correction_gives_the_incidence_of_its_field() -> None:
+    """Blocks of 20, a correction due every 10: the run stops at 40, where
+    a correction is due. The result's incidence is the one its field was
+    advanced at: its forces are those the last step reported (taken with
+    that step's own freestream), and the residual at that incidence follows
+    the run's last ones instead of jumping at the far field."""
+    from jaxrans.numerics.residual import make_residual
+
+    case = parse_case(*documents(numerical={
+        "time_integration": {"solver": "explicit"},
+        "convergence": {"forces_tol": None, "max_iters": 40, "block_iters": 20},
+        "fixed_lift": {"update_interval": 10}}))
+    result = run(case)
+    assert result.history.n_iters == 40 and result.history.n_iters % case.fixed_lift.update_interval == 0
+    assert result.case.flow.alpha_deg != 0.0
+    last = result.history.monitors
+    for name in ("cl", "cd", "cm"):
+        np.testing.assert_allclose(getattr(result.forces, name), float(getattr(last, name)[-1]),
+                                   rtol=1e-12, atol=1e-13, err_msg=name)
+    operator = make_residual(result.grid, result.case.flow, case.numerics)
+    norm = float(operator.norm(operator.residual(result.U)))
+    reported = result.history.residual[-5:]
+    assert reported.min() / 2 < norm < 2 * reported.max(), (norm, reported)
 
 
 def test_grid_sequencing_passes_the_incidence_on() -> None:

@@ -73,6 +73,21 @@ each choice, grouped by module.
   per update, on a field that has not converged yet. The idea of correcting
   the incidence in the pseudo-time loop is SU2's fixed-CL mode (Economon
   et al., AIAA J. 54 (2016)).
+- **The incidence is corrected at the start of a step, not after it.** A
+  step first corrects the incidence from the CL the step before reported,
+  resets the ghosts to that freestream, then advances; the state carries
+  the CL. Correcting after the advance left a block that ends on a
+  correction (every 100 implicit iterations with the defaults, every 1000
+  explicit, and `max_iters` 40000) with a field one correction behind the
+  incidence its result reported: forces, `summary.json`, the next grid of
+  a sequence and `sensitivity` were taken at an incidence the field never
+  saw. On the case above stopped at 300 iterations (`max_iters`), before:
+  2.2019458 deg reported, the CL and CD of the result 1.0e-7 and 1.4e-6
+  off those of the last step; after: 2.2022183 deg, the field's, equal to
+  them exactly. Converged, the sequence of incidences and fields is
+  unchanged: 700 iterations, CL within 1e-6 from iteration 402, CL error
+  -1.2e-10, the incidence 2.2014886141 deg against 2.2014886153 reported
+  before, one correction (1.2e-9 deg) ahead.
 - **`update_interval` belongs to the solver.** The flow must follow one
   correction before the next. The explicit path moves the lift too slowly
   for 25: on the case above, after 20000 iterations, 25 still cycles

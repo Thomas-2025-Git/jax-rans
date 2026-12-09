@@ -79,6 +79,9 @@ Breaking: the output files, the command line and the temperature keys changed.
   once the incidence passes 30 deg, with the new exit `target_not_reached`
   (result written, exit status 1). Not with `jaxrans sweep` or several
   devices. Runs without `target_cl` unchanged (the same code path).
+  The incidence is corrected at the start of a step, from the CL of the
+  step before, so the result's incidence is always the one its field was
+  advanced at (a block ending on a correction reported the next one).
 - Validation reduced to six main cases (flat plate, NACA 0012 at 10 deg, RAE 2822
   case 6, the 30P30N on JAXA's and on the generated grid, ONERA M6), with one
   page of results, `validation/README.md`. The gallery and `validation/report.py`
