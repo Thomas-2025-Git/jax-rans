@@ -205,6 +205,38 @@ each choice, grouped by module.
   `force_coefficients` (JAX, traceable in the freestream); against the
   NumPy sums it replaced, 1.1e-15 relative at most (2D, multi-body, 3D).
 
+## post/fields.py (written fields)
+
+- **Vorticity and Q from the viscous flux's gradient.** The cell gradient
+  is the mean of the diamond face gradients (numerics/gradients.py) on the
+  cell's faces, on the canvas the residual reads, its ghosts set by the
+  boundary conditions (`ResidualOperator.ghost_filled`). It is exact for a
+  linear field on any hexahedral grid, so solid-body rotation gives
+  vorticity `2 omega` and Q `omega^2` to round-off in the interior, and a
+  wall cell sees its no-slip ghost. A separate least-squares or Green-Gauss
+  cell gradient would have needed its own boundary treatment and tests.
+  On by default because they cost little: on a NACA 0012 O-grid with SA
+  (one node of pando, 5 cores), the fields kernel takes 1.45 -> 1.70 ms
+  with vorticity and Q on 64x64 and 4.1 -> 10.4 ms on 256x256, against
+  146 ms and 1.26 s a solver iteration; once per write.
+- **Q keeps the dilatation.** `Q = -G_ij G_ji / 2` from the full velocity
+  gradient (Hunt, Wray and Moin, Center for Turbulence Research CTR-S88
+  (1988)), not from the trace-free strain rate: the incompressible
+  definition applied as is. The trace-free form is larger by
+  `(div V)^2 / 6` in 3D, which matters only through shocks and strong
+  expansions. Nondimensional as the velocity and lengths are: over
+  `(a_inf / L)^2` (divide by `M^2` for `(V_inf / L)^2`).
+- **Entropy as `ln`, not `s/s_inf - 1`.** `Entropy = ln[(p/p_inf)
+  (rho_inf/rho)^gamma] = (s - s_inf) / c_v`, the thermodynamic entropy
+  change: additive along a chain of processes, and tied to the total
+  pressure loss of adiabatic flow by `p0/p0_inf = exp(-(s - s_inf)/R)`. The
+  ratio form `s/s_inf - 1` equals it to first order only (1.5% apart at
+  `Entropy = 0.03`) and is not an entropy.
+- **The state is always written.** `output.volume_fields` chooses the
+  groups beyond `Density`, `Velocity*`, `Pressure` and `NuTildeRatio`:
+  `read_state` (restarts) needs exactly those, as SU2 always writes its
+  `SOLUTION` group to a restart file.
+
 ## mesh/atlas.py
 
 - **Line chains stop at other blocks.** Continued through every interface,

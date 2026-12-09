@@ -66,8 +66,9 @@ of unit chord):
 |---|---|---|
 | `Density` | rho / rho_inf | 1 |
 | `VelocityX/Y/Z` | V / a_inf | the Mach number (speed) |
-| `Pressure` | p / (rho_inf a_inf^2) | 1 / gamma (0.714 for air) |
-| `Temperature` | T / T_inf | 1 |
+| `Pressure`, `TotalPressure` | p / (rho_inf a_inf^2) | 1 / gamma (0.714 for air), static |
+| `Temperature`, `TotalTemperature` | T / T_inf | 1, static |
+| `Vorticity...`, `QCriterion` | omega L / a_inf, Q L^2 / a_inf^2 (L the grid unit) | 0 |
 | `WallShear` | tau_w / (rho_inf a_inf^2) | |
 | `X`, `Y`, `Z`, `WallDistance` | length / grid unit | |
 | `NuTildeRatio` | nu~ / nu_inf (SA variable over the freestream kinematic viscosity) | `freestream_nu_tilde_ratio` (3) |
@@ -94,17 +95,54 @@ pair with that Reynolds number gives the same flow): use `CoefPressure` and
 
 ## `volume.cgns` fields
 
-All values are at cell centres.
+All values are at cell centres. The state, which a restart reads, is
+always written; the other fields come in groups, chosen with
+`output.volume_fields` in `case.json` (default: every group). Units as in
+the table above; `L` is the grid's length unit.
 
-| field | meaning |
-|---|---|
-| `Density`, `VelocityX`, `VelocityY` (`VelocityZ` in 3D and 2.5D), `Pressure`, `Temperature` | the flow |
-| `Mach` | local Mach number |
-| `CoefPressure` | pressure coefficient |
-| `NuTildeRatio` | SA variable over the freestream kinematic viscosity, `nu~ / nu_inf` (SA only) |
-| `ViscosityEddyRatio` | eddy viscosity over laminar viscosity, `mu_t / mu` (SA only) |
-| `WallDistance` | distance to the nearest wall (viscous only) |
-| `Res_Density`, `Res_MomentumX`, ... | what is left of each equation: the cell's net flux |
+| field | group | meaning |
+|---|---|---|
+| `Density`, `VelocityX`, `VelocityY` (`VelocityZ` in 3D and 2.5D), `Pressure` | always | the flow |
+| `NuTildeRatio` | always | SA variable over the freestream kinematic viscosity, `nu~ / nu_inf` (SA only) |
+| `Temperature` | `flow` | T / T_inf |
+| `Mach` | `flow` | local Mach number |
+| `CoefPressure` | `flow` | pressure coefficient |
+| `VelocityMagnitude` | `flow` | `|V| / a_inf`; the freestream Mach number in the freestream |
+| `ViscosityEddyRatio` | `turbulence` | eddy viscosity over laminar viscosity, `mu_t / mu` (SA only) |
+| `WallDistance` | `wall_distance` | distance to the nearest wall (viscous only) |
+| `Res_Density`, `Res_MomentumX`, ... | `residual` | what is left of each equation: the cell's net flux |
+| `TotalPressure` | `total` | isentropic stagnation pressure `p0 = p (1 + (gamma-1)/2 M^2)^(gamma/(gamma-1))`, over `rho_inf a_inf^2` |
+| `CoefTotalPressure` | `total` | `(p0 - p0_inf) / q_inf`: 0 in the freestream, negative where total pressure was lost (wakes, boundary layers, behind shocks) |
+| `TotalTemperature` | `total` | `T0 / T_inf`, `T0 = T (1 + (gamma-1)/2 M^2)`; `1 + (gamma-1)/2 M_inf^2` in the freestream |
+| `Entropy` | `total` | `(s - s_inf) / c_v = ln[(p / p_inf) (rho_inf / rho)^gamma]`: 0 in the freestream and wherever the flow stayed isentropic |
+| `Vorticity` | `vorticity` | 2D: `dv/dx - du/dy`, over `a_inf / L` |
+| `VorticityX`, `VorticityY`, `VorticityZ`, `VorticityMagnitude` | `vorticity` | 3D and 2.5D: `curl V` and its magnitude, over `a_inf / L` (2.5D: no derivative along the span) |
+| `QCriterion` | `q_criterion` | `Q = (|Omega|^2 - |S|^2) / 2`, the rotation rate tensor against the strain rate tensor (Hunt, Wray and Moin, Center for Turbulence Research CTR-S88 (1988)), over `(a_inf / L)^2`; positive in vortex cores |
+
+**Scaling the gradient fields.** Velocities are over `a_inf`, so vorticity
+is over `a_inf / L` and Q over `(a_inf / L)^2`. For the usual `V_inf / L`
+scaling, divide `Vorticity` by the freestream Mach number and `QCriterion`
+by its square; for physical units (1/s, 1/s^2) multiply by `a_inf /
+length_unit_m` and its square. In solid-body rotation at rate `omega`,
+`Vorticity = 2 omega` and `QCriterion = omega^2`.
+
+**How they are computed.** The velocity gradient is the one the viscous
+flux uses (face gradients, numerics/gradients.py), averaged over each cell's
+faces, with the ghost cells set by the boundary conditions: a wall cell's
+gradient sees the no-slip wall. It is exact for a linear velocity field.
+`QCriterion` keeps the dilatation (it is not removed from the strain rate),
+which is negligible below transonic speeds away from shocks. Writing
+vorticity and Q costs one ghost fill and one gradient evaluation per write
+(measurements in docs/dev/notes.md).
+
+To write only the state and the vorticity:
+
+```json
+"output": {"volume_fields": ["vorticity"]}
+```
+
+in `case.json`, or `--set 'case.output.volume_fields=["vorticity"]'` on the
+command line.
 
 The residual fields show where the solution is not yet converged. When the
 residual stalls, look at where `Res_Density` is largest: a shock, a trailing

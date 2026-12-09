@@ -4,6 +4,26 @@
 
 Breaking: the output files, the command line and the temperature keys changed.
 
+- **Derived volume fields** (contributed by T. Zeinaty): `volume.cgns` also
+  holds `VelocityMagnitude`, `TotalPressure`, `CoefTotalPressure` (`(p0 -
+  p0_inf) / q_inf`, isentropic), `TotalTemperature`, `Entropy` (`ln` of
+  `p / rho^gamma` over the freestream's), the vorticity (`Vorticity` in 2D;
+  `VorticityX/Y/Z` and `VorticityMagnitude` in 3D and 2.5D) and the Q
+  criterion (`QCriterion`), nondimensional as the solver is
+  (docs/outputs.md). The velocity gradient is the viscous flux's, ghost
+  cells set by the boundary conditions, computed by one kernel compiled per
+  grid, once per write: vorticity and Q add 0.25 ms on 64x64 and 6.3 ms on
+  256x256 (a solver iteration: 146 ms and 1.26 s). `output.volume_fields` in `case.json` chooses
+  the groups written (`flow`, `turbulence`, `wall_distance`, `residual`,
+  `total`, `vorticity`, `q_criterion`; default all), in the spirit of SU2's
+  `VOLUME_OUTPUT`; the state a restart reads is always written. Verified:
+  solid-body rotation gives vorticity `2 omega` and Q `omega^2` to 1e-10 in
+  the interior of an O-grid, a swept C-grid and the ONERA M6 grid; a uniform
+  stream gives zero vorticity and Q and the freestream's isentropic total
+  pressure; `read_state` restarts from a result written with one group.
+  Every field written before keeps its name and order; solver results
+  unchanged.
+
 - **Outputs for ParaView and Tecplot.** A result folder holds `volume.cgns`
   (every block, its boundary patches as families, and cell fields: density,
   velocity, pressure, temperature, Mach, Cp, SA variable, eddy-viscosity
