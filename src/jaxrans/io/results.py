@@ -5,7 +5,18 @@
     volume.dat     optional (``tecplot=True``): volume.cgns as a Tecplot ASCII file
     history.csv    one row per iteration (io/monitor.py); time-accurate: one per physical step
     volume_t<step>.cgns  time-accurate, every ``unsteady.save_interval`` steps: the fields then
+    restart.cgns   time-accurate: the last two states, conservative, for an exact continuation
     summary.json   forces, convergence, timing, the case as run, provenance
+
+``restart.cgns`` exists because ``volume.cgns`` cannot continue a
+time-accurate march exactly: it holds the last state only, as primitive
+fields whose conversion back to the conservative state is not bitwise. It
+holds the conservative rows themselves (CGNS SIDS names, ``Density``,
+``MomentumX``, ..., ``EnergyStagnationDensity``) of ``U^n`` and, with the
+suffix ``Previous``, of ``U^n-1``, written by the same CGNS writer (float64,
+``R8``) on the same zones; the scalars of the march (step, times, time
+steps, CFL) are in ``summary.json`` under ``time.restart``. The steady
+restart path (``read_state``) is unchanged and does not read it.
     log.txt        the console lines (written by the command line)
 
 A sweep writes one such directory per point, and ``sweep.csv`` beside them.
@@ -25,7 +36,9 @@ from .output import _jsonable, environment_record, git_revision
 from .tecplot import TecplotZone, read_tecplot, write_tecplot
 
 VOLUME, SURFACE, HISTORY, SUMMARY = "volume.cgns", "surface.dat", "history.csv", "summary.json"
-VOLUME_TECPLOT = "volume.dat"
+VOLUME_TECPLOT, RESTART = "volume.dat", "restart.cgns"
+PREVIOUS = "Previous"
+"""Suffix of the fields of ``U^n-1`` in ``restart.cgns``."""
 
 SURFACE_NAMES = {"x": "X", "y": "Y", "z": "Z", "x_streamwise": "X_Streamwise", "cp": "CoefPressure",
                  "p": "Pressure", "cf": "CoefFriction", "cf_x": "CoefFrictionX", "cf_y": "CoefFrictionY",
@@ -128,6 +141,11 @@ class SavedResult:
     def volume(self) -> Path:
         return self.directory / VOLUME
 
+    @property
+    def restart(self) -> Path:
+        """``restart.cgns`` (time-accurate results; read with ``read_restart``)."""
+        return self.directory / RESTART
+
 
 def read_history(path: str | Path) -> dict[str, np.ndarray]:
     data = np.genfromtxt(path, delimiter=",", names=True, ndmin=1)
@@ -178,16 +196,12 @@ def read_volume(path: str | Path) -> list[dict[str, np.ndarray]]:
     return out
 
 
-def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
-    """The conservative state of a written result on ``grid``'s canvas, to
-    restart from (``simulation.run(initial=...)``): the result must be on the
-    same grid (same blocks, shapes and nodes)."""
-    import jax.numpy as jnp
-
-    zones = read_volume(Path(directory) / VOLUME)
+def _zones_on(path: Path, grid) -> list[dict[str, np.ndarray]]:
+    """``read_volume(path)``, refused unless on ``grid`` (same blocks, shapes and nodes)."""
+    directory = path.parent
+    zones = read_volume(path)
     if len(zones) != len(grid.mesh):
         raise ValueError(f"{directory}: {len(zones)} block(s), the case's grid has {len(grid.mesh)}")
-    blocks = []
     for zone, block in zip(zones, grid.mesh):
         nodes = np.asarray(block.nodes)
         if zone["nodes"].shape != nodes.shape:
@@ -195,6 +209,17 @@ def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
                              f"grid {nodes.shape[1:]}: not the same grid")
         if np.abs(zone["nodes"] - nodes).max() > 1e-9 * max(1.0, np.abs(nodes).max()):
             raise ValueError(f"{directory}: block {zone['name']} has other node positions: not the same grid")
+    return zones
+
+
+def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
+    """The conservative state of a written result on ``grid``'s canvas, to
+    restart from (``simulation.run(initial=...)``): the result must be on the
+    same grid (same blocks, shapes and nodes)."""
+    import jax.numpy as jnp
+
+    blocks = []
+    for zone in _zones_on(Path(directory) / VOLUME, grid):
         rho = zone["Density"]
         velocity = [zone[f"Velocity{c}"] for c in "XYZ" if f"Velocity{c}" in zone]
         p = zone["Pressure"]
@@ -204,6 +229,64 @@ def read_state(directory: str | Path, grid, gamma: float) -> np.ndarray:
             rows.append(rho * zone["NuTildeRatio"])
         blocks.append(jnp.asarray(np.stack(rows)))
     return grid.pack(blocks, 1.0)
+
+
+def conservative_names(rows: int, dim: int) -> list[str]:
+    """CGNS SIDS names of the conservative rows; a turbulence model's rows,
+    which the SIDS do not name as the solver stores them, by number."""
+    flow = ["Density", *(f"Momentum{c}" for c in "XYZ"[:dim]), "EnergyStagnationDensity"]
+    return flow + [f"TurbulenceRow{k + 1}" for k in range(rows - len(flow))]
+
+
+def write_restart(path: Path, grid, U, U_previous, title: str) -> Path:
+    """``restart.cgns``: the conservative rows of ``U`` and ``U_previous``
+    (canvases of ``grid``) per block, as the solver holds them."""
+    names = conservative_names(np.shape(U)[0], grid.dim)
+    fields = [{**dict(zip(names, np.asarray(now))), **{n + PREVIOUS: v for n, v in zip(names, np.asarray(before))}}
+              for now, before in zip(grid.unpack(U), grid.unpack(U_previous))]
+    return write_cgns(path, mesh_zones(grid.mesh, fields), cell_dim=grid.dim, physical_dim=grid.dim,
+                      families=mesh_families(grid.mesh), description=title)
+
+
+@dataclass(frozen=True)
+class Restart:
+    """What continues a time-accurate march exactly (``simulation.run_unsteady
+    (restart=...)``): the last two states on the canvas of a grid (``U``,
+    ``U_previous``; their physical cells only are meant, the rest is filled
+    by the caller), the ``step`` reached, its ``time`` (convective), the time
+    steps (``time_step`` convective, ``time_step_code`` in the solver's unit)
+    and the ``cfl`` the inner iteration had reached."""
+
+    directory: Path
+    U: Any
+    U_previous: Any
+    step: int
+    time: float
+    time_step: float
+    time_step_code: float
+    cfl: float
+
+
+def read_restart(directory: str | Path, grid) -> Restart | None:
+    """The ``Restart`` a time-accurate result directory holds on ``grid``,
+    ``None`` when it holds none (a steady result, or one written before
+    ``restart.cgns`` existed). A result on another grid is refused."""
+    import jax.numpy as jnp
+
+    directory = Path(directory)
+    summary = json.loads((directory / SUMMARY).read_text()) if (directory / SUMMARY).exists() else {}
+    record = (summary.get("time") or {}).get("restart")
+    if record is None or not (directory / RESTART).exists():
+        return None
+    zones = _zones_on(directory / RESTART, grid)
+    rows = sum(1 for name in zones[0] if name not in ("name", "nodes") and not name.endswith(PREVIOUS))
+    names = conservative_names(rows, grid.dim)
+
+    def state(suffix: str):
+        return grid.pack([jnp.asarray(np.stack([zone[n + suffix] for n in names])) for zone in zones], 1.0)
+
+    return Restart(directory, state(""), state(PREVIOUS), int(record["step"]), float(record["time"]),
+                   float(record["time_step"]), float(record["time_step_code"]), float(record["cfl"]))
 
 
 def config_record(case) -> dict[str, Any]:

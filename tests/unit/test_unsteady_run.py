@@ -113,13 +113,25 @@ def test_the_command_line_marches_a_time_accurate_case(tmp_path, capsys) -> None
     assert "bdf2, time step 0.05" in printed and "completed after 3 steps, t = 0.15" in printed
     assert len(load_result(out).history["Step"]) == 3 and not list(out.glob("volume_t*.cgns"))
     assert "completed after 3 steps" in (out / "log.txt").read_text()
-    # Restarted from its own result: the march goes on from the written state.
+    # Restarted from its own result: the march goes on from step 3 to max_steps, counted from the start.
     again = tmp_path / "again"
     assert main(["run", str(tmp_path), "--out", str(again), "--restart", str(out),
-                 "--set", "numerical.unsteady.max_steps=3", "--set", "numerical.unsteady.save_interval=null"]) == 0
-    assert f"restart  from {out}" in capsys.readouterr().out
-    first, second = load_result(out).history["CL"], load_result(again).history["CL"]
-    assert abs(second[0] - first[-1]) < abs(first[0] - first[-1])
+                 "--set", "numerical.unsteady.max_steps=3", "--set", "numerical.unsteady.save_interval=null"]) == 2
+    assert "raise them" in capsys.readouterr().err
+    assert main(["run", str(tmp_path), "--out", str(again), "--restart", str(out),
+                 "--set", "numerical.unsteady.max_steps=5", "--set", "numerical.unsteady.save_interval=null"]) == 0
+    printed = capsys.readouterr().out
+    assert f"restart  from {out}: step 3, t = 0.15, continued exactly" in printed
+    assert "completed after 2 steps, t = 0.25" in printed
+    first, second = load_result(out).history, load_result(again).history
+    assert np.array_equal(second["Step"], np.arange(1, 6)) and np.array_equal(second["CL"][:3], first["CL"])
+    # A result that holds no previous state: its last state, from step 0, with a warning.
+    (out / "restart.cgns").unlink()
+    assert main(["run", str(tmp_path), "--out", str(tmp_path / "cold"), "--restart", str(out),
+                 "--set", "numerical.unsteady.max_steps=2", "--set", "numerical.unsteady.save_interval=null"]) == 0
+    printed = capsys.readouterr().out
+    assert "warning  " in printed and "holds no previous state" in printed and "its last state, at step 0" in printed
+    assert np.array_equal(load_result(tmp_path / "cold").history["Step"], [1, 2])
 
 
 def test_ctrl_c_ends_the_march_and_the_result_is_still_written(tmp_path) -> None:
@@ -133,6 +145,104 @@ def test_ctrl_c_ends_the_march_and_the_result_is_still_written(tmp_path) -> None
     assert run_.march.reason == "interrupted" and run_.steps == 6
     saved = load_result(run_.directory)
     assert saved.summary["time"]["exit_reason"] == "interrupted" and len(saved.history["Step"]) == 6
+
+
+# --- Continuing a run exactly -----------------------------------------------------------------
+
+def limited(steps: int, **unsteady) -> dict:
+    document = json.loads(json.dumps(NUMERICAL))
+    document["unsteady"].update({"max_steps": steps, **unsteady})
+    return document
+
+
+@pytest.fixture(scope="module")
+def continued(tmp_path_factory):
+    """Six steps in one run; three, then three more continued from the
+    written directory, once into another directory and once in place."""
+    root = tmp_path_factory.mktemp("continued")
+    grid = parse_case(CASE, NUMERICAL, root).grid()
+    full = run_unsteady(parse_case(CASE, limited(6), root), grid, directory=root / "full")
+    half = run_unsteady(parse_case(CASE, limited(3), root), grid, directory=root / "half")
+    half_history = (root / "half" / "history.csv").read_text()
+    elsewhere = run_unsteady(parse_case(CASE, limited(6), root), grid, restart=root / "half",
+                             directory=root / "elsewhere")
+    in_place = run_unsteady(parse_case(CASE, limited(6), root), grid, restart=load_result(root / "half"),
+                            directory=root / "half")
+    return full, half, half_history, elsewhere, in_place
+
+
+def test_a_continued_run_is_bitwise_the_run_never_interrupted(continued) -> None:
+    """The first continued step takes the BDF2 coefficients, from the two
+    states, the step count and the CFL the written directory holds:
+    states, forces and the history file are bitwise those of six steps in
+    one run (CGNS stores float64, the CFL is a JSON float, both exact)."""
+    full, half, _, elsewhere, in_place = continued
+    assert half.steps == 3 and elsewhere.steps == 3 and in_place.steps == 3
+    for run_ in (elsewhere, in_place):
+        assert run_.start_step == 3 and run_.march.reason == "completed"
+        assert np.array_equal(np.asarray(run_.U), np.asarray(full.U))
+        assert np.array_equal(np.asarray(run_.U_previous), np.asarray(full.U_previous))
+        for name in ("cl", "cd", "cm", "inner_iters", "orders"):
+            assert np.array_equal(getattr(run_, name), getattr(full, name)[3:]), name
+        assert np.array_equal(run_.time, full.time[3:]) and np.array_equal(run_.time_code, full.time_code[3:])
+        assert run_.cfl == full.cfl
+        assert (run_.directory / "history.csv").read_text() == (full.directory / "history.csv").read_text()
+        summary = load_result(run_.directory).summary["time"]
+        assert summary["steps"] == 3 and summary["start_step"] == 3 and summary["restart"]["step"] == 6
+        assert summary["time"] == load_result(full.directory).summary["time"]["time"]
+    # Snapshots are numbered from the original start: step 6 (save_interval 3), as the full run's.
+    assert elsewhere.snapshots == (6,) and full.snapshots == (3, 6)
+    assert (elsewhere.directory / "volume_t0000006.cgns").exists()
+    assert not (elsewhere.directory / "volume_t0000003.cgns").exists()
+
+
+def test_the_history_file_continues(continued) -> None:
+    full, half, half_history, elsewhere, in_place = continued
+    assert half_history.count("\n") == 4                       # the header and three steps
+    for run_ in (elsewhere, in_place):
+        history = load_result(run_.directory).history
+        assert np.array_equal(history["Step"], np.arange(1, 7))
+        assert np.array_equal(history["CL"], load_result(full.directory).history["CL"])
+
+
+def test_the_restart_file_holds_the_last_two_states(continued) -> None:
+    """``restart.cgns``: the conservative rows of ``U^n`` and ``U^n-1`` by
+    their CGNS names, exactly; the scalars in ``summary.json``."""
+    from jaxrans.io.results import read_restart
+
+    full = continued[0]
+    (zone,) = read_volume(full.directory / "restart.cgns")
+    assert {"Density", "MomentumX", "MomentumY", "EnergyStagnationDensity", "DensityPrevious",
+            "EnergyStagnationDensityPrevious"} <= set(zone)
+    restart = read_restart(full.directory, full.grid)
+    inside = np.asarray(full.grid.interior)
+    for got, expected in ((restart.U, full.U), (restart.U_previous, full.U_previous)):
+        assert np.array_equal(np.asarray(got)[:, inside], np.asarray(expected)[:, inside])
+    assert (restart.step, restart.cfl) == (6, full.cfl)
+    assert restart.time == pytest.approx(0.3) and restart.time_step == 0.05
+    assert load_result(full.directory).restart == full.directory / "restart.cgns"
+
+
+def test_a_run_that_cannot_be_continued_exactly_starts_at_first_order(continued, tmp_path) -> None:
+    """Another time step, or no previous state: the last state at step 0,
+    with a warning; a run already at its end is refused."""
+    full, half = continued[:2]
+    with pytest.warns(RuntimeWarning, match="time step of 0.05"):
+        other = run_unsteady(parse_case(CASE, limited(2, time_step=0.04), tmp_path), full.grid,
+                             restart=half.directory, directory=tmp_path / "other")
+    assert other.start_step == 0 and other.steps == 2 and np.allclose(other.time, [0.04, 0.08])
+    steady = tmp_path / "steady"
+    steady.mkdir()
+    for name in ("volume.cgns", "summary.json"):
+        (steady / name).write_bytes((full.directory / name).read_bytes())
+    with pytest.warns(RuntimeWarning, match="holds no previous state"):
+        cold = run_unsteady(parse_case(CASE, limited(1), tmp_path), full.grid, restart=steady,
+                            directory=tmp_path / "cold")
+    assert cold.start_step == 0 and cold.steps == 1
+    with pytest.raises(ValueError, match="raise them"):
+        run_unsteady(parse_case(CASE, limited(6), tmp_path), full.grid, restart=full.directory)
+    with pytest.raises(ValueError, match="not both"):
+        run_unsteady(parse_case(CASE, limited(6), tmp_path), full.grid, restart=half.directory, initial=full.U)
 
 
 # --- A batch of operating points --------------------------------------------------------------
@@ -189,6 +299,25 @@ def test_a_batch_writes_a_result_directory_per_point(batch) -> None:
             "volume_t0000003.cgns", "volume_t0000006.cgns"]
         assert saved.summary["batch"]["point"] == point.name and saved.summary["time"]["steps"] == 7
         assert saved.summary["flow"]["mach"] == point.mach and len(saved.surface) == 1
+
+
+def test_a_batch_continues_every_point_exactly(batch, tmp_path) -> None:
+    """Two points continued from their step 7 to step 9 side by side, as
+    each continued alone (to the batch's round-off, as from the start);
+    results at different steps are refused."""
+    case, results, _, _ = batch
+    more = parse_case(CASE, limited(9), tmp_path)
+    with pytest.raises(ValueError, match="different steps"):
+        run_unsteady_batch(more, POINTS, results[0].grid, restart=[r.directory for r in results])
+    together = run_unsteady_batch(more, POINTS[:2], results[0].grid, restart=[r.directory for r in results[:2]],
+                                  directory=tmp_path / "batch")
+    for k, (point, got) in enumerate(zip(POINTS[:2], together)):
+        alone = run_unsteady(at_point(more, point), results[0].grid, restart=results[k].directory,
+                             directory=tmp_path / f"alone{k}")
+        assert got.start_step == 7 and got.steps == 2 and np.allclose(got.time, [0.4, 0.45])
+        assert np.array_equal(got.inner_iters, alone.inner_iters)
+        assert np.allclose(got.cl, alone.cl, rtol=1e-10, atol=1e-13)
+        assert np.array_equal(load_result(got.directory).history["Step"], np.arange(1, 10))
 
 
 def test_the_command_line_sweeps_a_time_accurate_case_side_by_side(tmp_path, capsys) -> None:

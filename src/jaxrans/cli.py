@@ -13,7 +13,10 @@ as run are saved in ``summary.json``. ``jaxrans CASE`` is ``jaxrans run CASE``.
 (more iterations after ``max_iters``, or nearby conditions) instead of the
 freestream. A time-accurate case (``time_integration.time_model``:
 ``implicit_unsteady``) is marched in time by ``run`` and writes as it goes;
-restarted, its first step is first order. Ctrl-C stops a run and still writes its result (exit
+restarted from a time-accurate result at the same time step, it continues
+that march exactly (steps, times and ``max_steps`` counted from its start),
+and otherwise starts from the result's last state at first order, with a
+warning. Ctrl-C stops a run and still writes its result (exit
 ``interrupted``).
 
 ``mesh`` builds the grid, reports its patches, bodies and quality, and
@@ -201,6 +204,8 @@ def _run(args, case, grid, out: Path, console) -> int:
     if devices is not None and len(devices) < args.devices:
         print(f"error: --devices {args.devices}, but only {len(devices)} device(s) visible", file=sys.stderr)
         return 2
+    if case.unsteady is not None:
+        return _march(args, case, grid, out, console)
     initial = None
     if args.restart is not None:
         from .io.results import read_state
@@ -211,8 +216,6 @@ def _run(args, case, grid, out: Path, console) -> int:
             print(f"error: --restart: {error}", file=sys.stderr)
             return 2
         print(f"restart  from {args.restart}", file=console)
-    if case.unsteady is not None:
-        return _march(args, case, grid, out, console, initial)
     result = run(case, grid, RunLog(out, console=None if args.quiet else console), devices=devices,
                  initial=initial)
     result.write(out, tecplot=args.tecplot)
@@ -233,16 +236,40 @@ def _run(args, case, grid, out: Path, console) -> int:
     return 0 if physical and result.history.reason in ("converged", "settled") else 1
 
 
-def _march(args, case, grid, out: Path, console, initial) -> int:
-    """A time-accurate case: one line per block of steps, the files written as it goes."""
+def _march(args, case, grid, out: Path, console) -> int:
+    """A time-accurate case: one line per block of steps, the files written as
+    it goes. ``--restart`` continues the result's march exactly when it can,
+    and otherwise starts from its last state at first order, with a warning
+    (``simulation.run_unsteady``)."""
+    import warnings
+
     from .core.state import first_bad_cell
-    from .simulation import run_unsteady
+    from .simulation import code_time_step, last_state, remaining_steps, resolve_restart, run_unsteady
 
     def progress(step, time, inner_iters, orders, forces):
         print(f"{step:8d}  t {time:10.4f}  inner {inner_iters.mean():5.1f} ({orders.mean():5.2f} orders)  "
               f"{forces.summary().splitlines()[0]}", file=console)
 
-    result = run_unsteady(case, grid, initial=initial, progress=None if args.quiet else progress,
+    start = {}
+    if args.restart is not None:
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always", RuntimeWarning)
+                restart = resolve_restart(case, grid, args.restart, code_time_step(case))
+            for warning in caught:
+                print(f"warning  {warning.message}", file=console)
+            if restart is not None:
+                remaining_steps(case, restart.step)
+                start = {"restart": restart}
+                print(f"restart  from {args.restart}: step {restart.step}, t = {restart.time:g}, "
+                      f"continued exactly", file=console)
+            else:
+                start = {"initial": last_state(args.restart, grid, case.flow.gamma)}
+                print(f"restart  from {args.restart}: its last state, at step 0", file=console)
+        except (FileNotFoundError, KeyError, ValueError) as error:
+            print(f"error: --restart: {error}", file=sys.stderr)
+            return 2
+    result = run_unsteady(case, grid, **start, progress=None if args.quiet else progress,
                           directory=out, tecplot=args.tecplot)
     print(f"result   {result.summary()}", file=console)
     for line in result.forces.summary().splitlines():

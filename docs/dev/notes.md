@@ -102,6 +102,36 @@ last 10 judged; 16-core CPU.
   norm. Forward values unchanged (a steady run of 150 iterations bitwise
   so); two physical steps then agree with central differences to 2.8e-9
   (time step) and 6e-11 (incidence) in CL.
+- **An exact restart reads `restart.cgns`, not `volume.cgns`.** A BDF2
+  continuation needs `U^n`, `U^n-1`, the step count (so the first step is
+  not taken at first order) and the CFL the inner iteration had reached (it
+  is kept from step to step, and the next step's iterates depend on it).
+  `volume.cgns` holds one state, in primitive variables: `rho u / rho * rho`
+  is not `rho u` to the last bit. A second volume file of the same fields
+  (`volume_previous.cgns`) would have been primitive too, and extra fields in
+  `volume.cgns` would have changed the file every ParaView user and the
+  steady restart read. `restart.cgns` holds the conservative rows of both
+  states under their CGNS SIDS names, written by the same CGNS writer, which
+  stores float64 (`R8`); the scalars go to `summary.json` under
+  `time.restart` (a JSON float is the shortest repr that round-trips, so the
+  CFL is exact). Six steps of the 32 x 32 case of `test_unsteady_run` are
+  bitwise three then three continued: states (the whole canvas), forces,
+  inner iterations, `history.csv` byte for byte. The physical step is
+  unchanged: the restart only builds its state (`simulation.restarted`).
+- **One `restart=` argument, not `initial=` + `previous=` + `start_step=`.**
+  The five pieces come from one result and are only right together; a
+  result directory, a `SavedResult` or a `Restart` gives them all, and the
+  check of the time step needs the result's own. `max_steps` and
+  `max_physical_time` count from the original start, as the history and the
+  snapshot numbers do: the case file describes the whole run, and the same
+  command run again after an interruption finishes it.
+- **Another time step falls back with a warning, it is not refused.** BDF2
+  over unequal steps needs other coefficients; the honest start from a
+  result at another step (or another Mach number, which changes the step in
+  the solver's unit) is its last state at first order, which is what
+  `--restart` did before. A batch refuses instead: its points share one
+  step count and one number of steps to take, and a point falling back to
+  step 0 among points at step N would have neither.
 
 ## solvers/driver.py
 

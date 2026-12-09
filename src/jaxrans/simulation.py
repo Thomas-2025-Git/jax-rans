@@ -30,6 +30,8 @@ iterations at every step.
 
 from __future__ import annotations
 
+import math
+import warnings
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
@@ -48,8 +50,9 @@ from .case import Case, CaseError, Point, at_point
 from .core.state import freestream_primitive
 from .post.forces import Forces, force_coefficients, integrate_forces, surface
 from .io.monitor import RunLog, write_history_csv
-from .io.results import (HISTORY, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, config_record, snapshot_name,
-                         write_summary, write_surface, write_time_history, write_volume, write_volume_tecplot)
+from .io.results import (HISTORY, RESTART, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, Restart, SavedResult,
+                         config_record, read_restart, read_state, snapshot_name, write_restart, write_summary,
+                         write_surface, write_time_history, write_volume, write_volume_tecplot)
 from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit, unsteady
 from .solvers.driver import ConvergenceHistory, ExitReason, TimeMarch, run_in_time, run_to_steady, steps_to
@@ -359,6 +362,10 @@ class UnsteadyResult:
     time_code: np.ndarray
     directory: Path
     snapshots: tuple[int, ...] = field(default=())
+    start_step: int = 0
+    """The step the run started from: nonzero when it continued another (``restart``)."""
+    cfl: float = float("nan")
+    """The inner iteration's CFL at the end, which an exact continuation needs."""
 
     def _series(self, name: str) -> np.ndarray:
         """A per-step record; empty when the run was interrupted before its first block."""
@@ -439,26 +446,101 @@ def make_time_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
     return step, unsteady.initial_state(newton, code_time_step(case) if time_step is None else time_step)
 
 
+def restarted(state: unsteady.UnsteadyState, restart: Restart, grid: Atlas) -> unsteady.UnsteadyState:
+    """``state`` (a run's start, a batch's when the restart's arrays are
+    stacked) continued from ``restart``: its two states in the physical
+    cells, its step count and CFL. The step's own ``dt`` is kept: the caller
+    has checked it is the restart's. With ``step_index`` nonzero the first
+    step takes the scheme's own coefficients (``unsteady.make_physical_step``)."""
+    newton = state.newton
+    dtype = newton.U.dtype
+    return state._replace(
+        newton=newton._replace(U=warm_start(newton.U, restart.U, grid),
+                               cfl=jnp.broadcast_to(jnp.asarray(restart.cfl, dtype), newton.cfl.shape)),
+        U_prev=warm_start(state.U_prev, restart.U_previous, grid),
+        step_index=jnp.broadcast_to(jnp.asarray(restart.step, state.step_index.dtype), state.step_index.shape))
+
+
+def resolve_restart(case: Case, grid: Atlas, source: str | Path | SavedResult | Restart,
+                    dt: float) -> Restart | None:
+    """The ``Restart`` a result directory (or ``SavedResult``) gives ``case``,
+    or ``None`` when it cannot continue the march exactly: it holds no
+    previous state (a steady result, an older one), or it was marched at
+    another time step (convective, or in the solver's unit: another Mach
+    number). ``None`` comes with a warning; the caller then starts from the
+    result's last state at first order, from step 0 (the behaviour before
+    exact restarts existed)."""
+    if isinstance(source, Restart):
+        restart = source
+    else:
+        directory = source.directory if isinstance(source, SavedResult) else Path(source)
+        restart = read_restart(directory, grid)
+        if restart is None:
+            warnings.warn(f"{directory} holds no previous state ({RESTART}): the run starts from its last "
+                          "state at step 0, the first step first order", RuntimeWarning, stacklevel=3)
+            return None
+    config = case.unsteady
+    if not (math.isclose(restart.time_step, config.time_step, rel_tol=1e-12)
+            and math.isclose(restart.time_step_code, dt, rel_tol=1e-12)):
+        warnings.warn(f"{restart.directory} was marched at a time step of {restart.time_step:g} "
+                      f"({restart.time_step_code:g} in the solver's unit), this case at {config.time_step:g} "
+                      f"({dt:g}): the run starts from its last state at step 0, the first step first order",
+                      RuntimeWarning, stacklevel=3)
+        return None
+    return restart
+
+
+def last_state(source, grid: Atlas, gamma: float) -> Array:
+    """The last state of a result that cannot be continued exactly."""
+    if isinstance(source, Restart):
+        return source.U
+    directory = source.directory if isinstance(source, SavedResult) else Path(source)
+    restart = read_restart(directory, grid)
+    return restart.U if restart is not None else read_state(directory, grid, gamma)
+
+
+def remaining_steps(case: Case, start: int) -> int:
+    """Steps left to a run continued from step ``start``: ``max_steps`` and
+    ``max_physical_time`` count from the original start."""
+    n_steps = physical_steps(case) - start
+    if n_steps < 1:
+        raise ValueError(f"the run to continue is at step {start}, time {start * case.unsteady.time_step:g}: "
+                         f"the case ends at step {physical_steps(case)} (max_steps and max_physical_time count "
+                         "from the original start); raise them to go on")
+    return n_steps
+
+
 class _TimeOutput:
     """The files of one time-accurate case: ``history.csv`` and the snapshots
-    as the march goes, the final ones at its end (``run_unsteady``)."""
+    as the march goes, the final ones at its end (``run_unsteady``). Continued
+    from ``restart``, the history file begins with the earlier run's rows up
+    to the restart's step, and the steps go on from there."""
 
-    def __init__(self, case: Case, grid: Atlas, directory: Path, dt: float):
+    def __init__(self, case: Case, grid: Atlas, directory: Path, dt: float, restart: Restart | None = None):
         self.case, self.grid, self.directory, self.dt = case, grid, directory, dt
         self.title = f"{case.name}: {case.description}" if case.description else case.name
         self.saved: list[int] = []
+        self.start = restart.step if restart is not None else 0
+        self.begun = False
         directory.mkdir(parents=True, exist_ok=True)
+        if restart is not None and (restart.directory / HISTORY).exists():
+            lines = (restart.directory / HISTORY).read_text().splitlines(keepends=True)
+            kept = lines[:1] + [line for line in lines[1:] if int(line.split(",", 1)[0]) <= self.start]
+            (directory / HISTORY).write_text("".join(kept))      # the same file when continued in place
+            self.begun = True
 
     def block(self, taken: int, U: Array, record: dict[str, np.ndarray]) -> None:
         """The rows of a block's steps (``record``: ``(steps,)`` each), and the
-        fields ``U`` after it at every ``save_interval``."""
+        fields ``U`` after it at every ``save_interval``; ``taken`` counts from
+        the run's original start."""
         config, count = self.case.unsteady, len(record["cl"])
         steps = np.arange(taken - count + 1, taken + 1)
         write_time_history(
             self.directory / HISTORY,
             {"Step": steps, "Time_Code": steps * self.dt, "Time": steps * config.time_step,
              "Inner_Iterations": record["inner_iters"], "Orders": record["orders"],
-             "CL": record["cl"], "CD": record["cd"], "CM": record["cm"]}, append=taken > count)
+             "CL": record["cl"], "CD": record["cd"], "CM": record["cm"]}, append=self.begun)
+        self.begun = True
         if config.save_interval is not None and taken % config.save_interval == 0:
             write_volume(self.directory / snapshot_name(taken), self.grid.mesh,
                          volume_fields(self.case, self.grid, U), self.case.flow,
@@ -466,7 +548,9 @@ class _TimeOutput:
             self.saved.append(taken)
 
     def finish(self, result: "UnsteadyResult", timing: dict, tecplot: bool = False, extra: dict | None = None) -> None:
-        """``volume.cgns`` (``volume.dat`` with ``tecplot``), ``surface.dat``, ``summary.json``."""
+        """``volume.cgns`` (``volume.dat`` with ``tecplot``), ``surface.dat``,
+        ``restart.cgns`` and ``summary.json``, whose ``time.restart`` holds the
+        scalars an exact continuation needs (``io/results.py``)."""
         case, grid, directory, march = self.case, self.grid, self.directory, result.march
         flow, config = case.flow, case.unsteady
         _, distance = residual_and_distance(case, grid, result.U)
@@ -475,19 +559,23 @@ class _TimeOutput:
         if tecplot:
             write_volume_tecplot(directory / VOLUME_TECPLOT, grid.mesh, fields, self.title)
         write_surface(directory / SURFACE, wall_fields(case, grid, result.U, distance), grid.walls.faces, self.title)
+        step = self.start + march.n_steps
+        write_restart(directory / RESTART, grid, result.U, result.U_previous, f"{self.title}, step {step}")
         forces = result.forces
         write_summary(directory / SUMMARY, {
             "case": case.name, "description": case.description,
             "forces": {"cl": forces.cl, "cd": forces.cd, "cd_friction": forces.cd_friction, "cm": forces.cm,
                        **({"cy": forces.cy} if forces.cy else {}),
                        "bodies": [dict(zip(("cl", "cd", "cm"), b)) for b in forces.bodies]},
-            "time": {"exit_reason": march.reason, "steps": march.n_steps,
-                     "time": float(result.time[-1]) if march.n_steps else 0.0,
-                     "time_code": float(result.time_code[-1]) if march.n_steps else 0.0,
+            "time": {"exit_reason": march.reason, "steps": march.n_steps, "start_step": self.start,
+                     "time": step * config.time_step, "time_code": step * self.dt,
                      "time_step": config.time_step, "time_step_code": self.dt,
                      "inner_iterations_mean": float(result.inner_iters.mean()) if march.n_steps else 0.0,
                      "orders_mean": float(result.orders.mean()) if march.n_steps else 0.0,
-                     "snapshots": list(self.saved)},
+                     "snapshots": list(self.saved),
+                     "restart": {"file": RESTART, "step": step, "time": step * config.time_step,
+                                 "time_code": step * self.dt, "time_step": config.time_step,
+                                 "time_step_code": self.dt, "cfl": result.cfl}},
             "timing": timing,
             "grid": {"source": case.grid_spec.describe(case.directory), "cells": grid.cells,
                      "quality": quality(grid.mesh).record()},
@@ -500,6 +588,7 @@ class _TimeOutput:
 
 
 def run_unsteady(case: Case, grid: Atlas | None = None, *, initial: Array | None = None,
+                 restart: str | Path | SavedResult | Restart | None = None,
                  progress: UnsteadyProgress | None = None, directory: str | Path | None = None,
                  tecplot: bool = False) -> UnsteadyResult:
     """March ``case`` (``time_model``: ``implicit_unsteady``) in physical time
@@ -507,43 +596,65 @@ def run_unsteady(case: Case, grid: Atlas | None = None, *, initial: Array | None
     ``initial`` (a field on ``grid``: a steady solution, a perturbed one); the
     first step is first order either way, there being no earlier state.
 
+    ``restart``, a time-accurate result (its directory, ``load_result``'s
+    ``SavedResult`` or ``read_restart``'s ``Restart``), continues that march
+    exactly: from its last two states, its step and its CFL, so the first
+    step takes the scheme's own coefficients, and the steps and times go on
+    from its own. ``max_steps`` and ``max_physical_time`` count from the
+    original start: a run of ``max_steps`` 20 continued from step 12 takes 8
+    steps. A result that cannot be continued exactly (no ``restart.cgns``: a
+    steady result or an older one; another time step) starts the run from
+    its last state at step 0, as ``initial`` would, with a warning.
+
     Written to ``directory`` (default ``<case output>/<case name>``) between
     device calls: ``history.csv``, a row per physical step, and every
     ``save_interval`` steps the fields (``volume_t<step>.cgns``); at the end
-    ``volume.cgns`` (which a later run can restart from), ``surface.dat`` and
-    ``summary.json`` (``io/results.py``); ``tecplot`` adds ``volume.dat``.
-    Ctrl-C ends the march as ``interrupted`` with the steps completed, and the
-    result is still written."""
+    ``volume.cgns`` (which a later run can restart from), ``surface.dat``,
+    ``restart.cgns`` and ``summary.json`` (``io/results.py``); ``tecplot``
+    adds ``volume.dat``. Continued, ``history.csv`` begins with the earlier
+    run's rows. Ctrl-C ends the march as ``interrupted`` with the steps
+    completed, and the result is still written."""
     config = _time_accurate(case)
+    if initial is not None and restart is not None:
+        raise ValueError("give initial or restart, not both")
     grid = case.grid() if grid is None else grid
     flow = case.flow
     reference = case.grid_spec.force_reference()
     dt = code_time_step(case)
-    n_steps = physical_steps(case)
+    resumed = None if restart is None else resolve_restart(case, grid, restart, dt)
+    if restart is not None and resumed is None:
+        initial = last_state(restart, grid, flow.gamma)
+    first = resumed.step if resumed is not None else 0
+    n_steps = remaining_steps(case, first)
     step, start = make_time_stepper(case, grid, time_step=dt, initial=initial)
-    output = _TimeOutput(case, grid, Path(directory) if directory is not None else case.output / case.name, dt)
+    if resumed is not None:
+        start = restarted(start, resumed, grid)
+    output = _TimeOutput(case, grid, Path(directory) if directory is not None else case.output / case.name, dt,
+                         resumed)
 
     def on_block(taken: int, state, record) -> None:
-        output.block(taken, state.newton.U, record)
+        output.block(first + taken, state.newton.U, record)
         if progress is not None:
-            progress(taken, taken * config.time_step, record["inner_iters"], record["orders"],
+            progress(first + taken, (first + taken) * config.time_step, record["inner_iters"], record["orders"],
                      integrate_forces(state.newton.U, grid, flow, reference))
 
     state, march = run_in_time(step, start, n_steps=n_steps, block_steps=case.block_iters, on_block=on_block,
                                finite_check=lambda s: jnp.all(jnp.isfinite(s.newton.U)))
-    steps = np.arange(1, march.n_steps + 1)
+    steps = np.arange(first + 1, first + march.n_steps + 1)
     result = UnsteadyResult(
         case=case, grid=grid, U=state.newton.U, U_previous=state.U_prev,
         forces=integrate_forces(state.newton.U, grid, flow, reference), march=march,
         time=steps * config.time_step, time_code=steps * dt, directory=output.directory,
-        snapshots=tuple(output.saved))
+        snapshots=tuple(output.saved), start_step=first, cfl=float(state.newton.cfl))
     output.finish(result, {"total_s": march.seconds, "first_block_s": march.first_block_seconds,
                            "cells": grid.cells}, tecplot)
     return result
 
 
 def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None = None, *,
-                       initial: Array | None = None, directory: str | Path | None = None,
+                       initial: Array | None = None,
+                       restart: Sequence[str | Path | SavedResult | Restart] | None = None,
+                       directory: str | Path | None = None,
                        progress: BatchProgress | None = None,
                        tecplot: bool = False) -> tuple[UnsteadyResult, ...]:
     """March ``case`` (time-accurate) at every operating point of ``points``
@@ -555,7 +666,11 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
 
     ``initial``: one field on ``grid`` that starts every point, or one per
     point (leading axis the points); default the freestream of each.
-    Written as ``run_unsteady`` writes one case, in ``directory /
+    ``restart``: one time-accurate result per point, each continued exactly
+    as ``run_unsteady`` continues one. The points sharing their steps, every
+    result must be at the same step and continuable (``restart.cgns``, the
+    point's own time step), or the batch is refused: a batch does not fall
+    back to a first-order start. Written as ``run_unsteady`` writes one case, in ``directory /
     point.name`` (default ``directory``: ``<case output>/<case name>_sweep``).
     A point that turns non-finite stops alone as ``non_finite``, its state
     frozen, and the others go on; Ctrl-C ends every point as
@@ -574,7 +689,11 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
     dts = [code_time_step(c) for c in cases]
     for dt in dts:                           # on the host: the traced step checks nothing
         unsteady.check_time_step(dt)
-    n_steps = physical_steps(case)
+    resumed = None if restart is None else _batch_restarts(cases, grid, tuple(restart), dts)
+    if resumed is not None and initial is not None:
+        raise ValueError("give initial or restart, not both")
+    first = resumed[0].step if resumed is not None else 0
+    n_steps = remaining_steps(case, first)
     viscous = not flow.inviscid
     components = swept_atlas(grid, flow).components
     dtype = numerics.dtype
@@ -600,9 +719,15 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
             raise ValueError(f"initial holds {initial.shape[0]} fields for {len(points)} points")
         start = jax.jit(jax.vmap(lambda f, m, dt, u: stepper(f, m, dt, u)[1],
                                  in_axes=(0, 0, 0, 0 if per_point else None)))(q, mu, jnp.asarray(dts, dtype), initial)
+    if resumed is not None:
+        stacked = Restart(resumed[0].directory, jnp.stack([r.U for r in resumed]),
+                          jnp.stack([r.U_previous for r in resumed]), first, first * config.time_step,
+                          config.time_step, float("nan"), jnp.asarray([r.cfl for r in resumed], dtype))
+        start = restarted(start, stacked, grid)
 
     root = Path(directory) if directory is not None else case.output / f"{case.name}_sweep"
-    outputs = [_TimeOutput(c, grid, root / p.name, dt) for c, p, dt in zip(cases, points, dts)]
+    outputs = [_TimeOutput(c, grid, root / p.name, dt, None if resumed is None else resumed[k])
+               for k, (c, p, dt) in enumerate(zip(cases, points, dts))]
     running = np.ones(len(points), dtype=bool)
 
     def finite_cases(states) -> Array:
@@ -615,9 +740,10 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
         finite = np.asarray(finite_cases(states))
         for k in np.flatnonzero(running):    # a point that stopped writes no more
             own = {name: leaf[:, k] for name, leaf in record.items()}
-            outputs[k].block(taken, U[k], own)
+            outputs[k].block(first + taken, U[k], own)
             if progress is not None:
-                progress(points[k], taken, taken * config.time_step, own["inner_iters"], own["orders"],
+                progress(points[k], first + taken, (first + taken) * config.time_step, own["inner_iters"],
+                         own["orders"],
                          integrate_forces(U[k], grid, cases[k].flow, reference))
             running[k] = finite[k] and all(np.all(np.isfinite(v)) for v in own.values())
 
@@ -629,15 +755,34 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
     results = []
     for k, (sub, point, output) in enumerate(zip(cases, points, outputs)):
         own = march.case(k)
-        steps = np.arange(1, own.n_steps + 1)
+        steps = np.arange(first + 1, first + own.n_steps + 1)
         U = states.newton.U[k]
         result = UnsteadyResult(
             case=sub, grid=grid, U=U, U_previous=states.U_prev[k],
             forces=integrate_forces(U, grid, sub.flow, reference), march=own,
             time=steps * config.time_step, time_code=steps * dts[k], directory=output.directory,
-            snapshots=tuple(output.saved))
+            snapshots=tuple(output.saved), start_step=first, cfl=float(states.newton.cfl[k]))
         output.finish(result, timing, tecplot, {"batch": {"point": point.name, "alpha": point.alpha,
                                                           "mach": point.mach,
                                                           "points": [p.name for p in points]}})
         results.append(result)
     return tuple(results)
+
+
+def _batch_restarts(cases: Sequence[Case], grid: Atlas, sources: tuple, dts: Sequence[float]) -> list[Restart]:
+    """One exact ``Restart`` per point of a batch, all at the same step;
+    anything else is refused (``run_unsteady_batch``)."""
+    if len(sources) != len(cases):
+        raise ValueError(f"restart holds {len(sources)} results for {len(cases)} points")
+    resumed = []
+    for case, source, dt in zip(cases, sources, dts):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            try:
+                resumed.append(resolve_restart(case, grid, source, dt))
+            except RuntimeWarning as reason:
+                raise ValueError(f"a batch continues every point exactly or none: {reason}") from None
+    steps = {r.step for r in resumed}
+    if len(steps) > 1:
+        raise ValueError(f"the results to continue are at different steps, {sorted(steps)}: a batch shares its steps")
+    return resumed
