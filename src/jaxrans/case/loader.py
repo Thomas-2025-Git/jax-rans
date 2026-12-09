@@ -22,6 +22,7 @@ from ..mesh.coarsen import coarsen as coarsen_mesh
 from ..mesh.highlift import family
 from ..mesh.mesh import assign_conditions, patches, scale_x
 from ..mesh.quality import quality
+from ..post.fields import DEFAULT_VOLUME_GROUPS, check_groups
 from . import schema
 from .domain import ELEMENT_KEYS, PATCH_RULE_KEYS, GridSpec
 from .freestream import Freestream, resolve as resolve_freestream
@@ -55,6 +56,8 @@ class Case:
     """The freestream in physical units (case/freestream.py)."""
     warnings: tuple[str, ...] = ()
     """Inputs worth a second look (implausible values)."""
+    volume_fields: tuple[str, ...] = DEFAULT_VOLUME_GROUPS
+    """The groups of fields `volume.cgns` holds besides the state (post/fields.py)."""
 
     def grid(self, coarsen: int = 0) -> Atlas:
         """The grid, every patch given its condition, packed for the solver;
@@ -298,6 +301,13 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
     if "section" in case_doc["domain"] and not flow.swept:
         raise CaseError("'domain.section' applies to a swept case only ('freestream.sweep_deg')")
     conditions, far_field = _boundaries(case_doc, flow)
+    chosen = _values(_section(case_doc, CASE_FILE, "output"), CASE_FILE, "output")["volume_fields"]
+    if not all(isinstance(g, str) for g in chosen):
+        raise CaseError(f"'output.volume_fields' must be a list of group names, got {chosen!r}")
+    try:
+        volume_groups = check_groups(chosen)
+    except ValueError as error:
+        raise CaseError(f"'output.volume_fields': {error}") from None
 
     fluxes, stepping, implicit, convergence = (
         _values(_section(numerical_doc, NUMERICAL_FILE, name), NUMERICAL_FILE, name)
@@ -340,6 +350,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         raw={"case": case_doc, "numerical": numerical_doc},
         freestream=freestream,
         warnings=tuple(warnings),
+        volume_fields=volume_groups,
     )
 
 

@@ -199,11 +199,11 @@ def volume_fields(case: Case, grid: Atlas, U: Array, residual: Array | None = No
                   distance: Array | None = None, groups=None) -> list[dict[str, np.ndarray]]:
     """Per block, cell fields by name: the state (``Density``,
     ``VelocityX/Y[/Z]``, ``Pressure``, with SA ``NuTildeRatio``, nu~ /
-    nu_inf) and those of ``groups`` (``VOLUME_GROUPS``; default every
-    group): ``ViscosityEddyRatio`` is mu_t / mu,
+    nu_inf) and those of ``groups`` (``VOLUME_GROUPS``; default the case's
+    ``output.volume_fields``): ``ViscosityEddyRatio`` is mu_t / mu,
     ``WallDistance`` needs ``distance`` and the ``Res_<equation>`` fields
     ``residual``. Docs: docs/outputs.md."""
-    groups = check_groups(DEFAULT_VOLUME_GROUPS if groups is None else groups)
+    groups = check_groups(case.volume_fields if groups is None else groups)
     flow = case.flow
     components = swept_atlas(grid, flow).components
     U = jnp.asarray(U)

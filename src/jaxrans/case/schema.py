@@ -20,6 +20,7 @@ from ..mesh.block import CONDITION_KINDS
 from ..mesh.generate import Spacing
 from ..numerics.limiters import LIMITERS
 from ..numerics.riemann import FLUXES
+from ..post.fields import DEFAULT_VOLUME_GROUPS, VOLUME_GROUPS
 from ..solvers.explicit import RK_SCHEMES
 from ..solvers.preconditioners import PRECONDITIONERS
 from .domain import GRIDS
@@ -160,6 +161,12 @@ CASE: dict[str, tuple[Key, ...]] = {
             "`sa_noft2_qcr`: the same with the quadratic constitutive relation (QCR2000)",
             choices=("none", *TURBULENCE_MODELS)),
         Key("freestream_nu_tilde_ratio", "number", 3.0, "far-field nu~/nu (3 to 5)"),
+    ),
+    "output": (
+        Key("volume_fields", "list", list(DEFAULT_VOLUME_GROUPS), "the groups of cell fields `volume.cgns` "
+            "holds besides the state (`Density`, `VelocityX/Y[/Z]`, `Pressure`, with SA `NuTildeRatio`, always "
+            "written: a restart reads them): " + "; ".join(f"`{g}`: {f}" for g, f in VOLUME_GROUPS.items())
+            + " (docs/outputs.md)"),
     ),
 }
 

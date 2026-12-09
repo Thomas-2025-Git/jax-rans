@@ -91,6 +91,12 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `model` | string | `none` | `sa_noft2`: Spalart-Allmaras without ft2, with SA-neg; `sa_noft2_qcr`: the same with the quadratic constitutive relation (QCR2000); one of `none`, `sa_noft2`, `sa_noft2_qcr` |
 | `freestream_nu_tilde_ratio` | number | `3.0` | far-field nu~/nu (3 to 5) |
 
+### `output`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `volume_fields` | list | `['flow', 'turbulence', 'wall_distance', 'residual', 'total', 'vorticity', 'q_criterion']` | the groups of cell fields `volume.cgns` holds besides the state (`Density`, `VelocityX/Y[/Z]`, `Pressure`, with SA `NuTildeRatio`, always written: a restart reads them): `flow`: `Temperature`, `Mach`, `CoefPressure`, `VelocityMagnitude`; `turbulence`: `ViscosityEddyRatio` (SA); `wall_distance`: `WallDistance` (viscous); `residual`: `Res_<equation>`; `total`: `TotalPressure`, `CoefTotalPressure`, `TotalTemperature`, `Entropy`; `vorticity`: `Vorticity` (2D); `VorticityX/Y/Z`, `VorticityMagnitude` (3D, 2.5D); `q_criterion`: `QCriterion` (docs/outputs.md) |
+
 ## `numerical.json`
 
 ### `convective_fluxes`

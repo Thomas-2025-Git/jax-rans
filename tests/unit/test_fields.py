@@ -1,8 +1,9 @@
 """Derived volume fields (post/fields.py): vorticity, Q criterion, total
-quantities and entropy."""
+quantities, entropy, and the choice of the groups written."""
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -10,9 +11,9 @@ import numpy as np
 import pytest
 from scipy.ndimage import minimum_filter
 
-from jaxrans import load_case
+from jaxrans import CaseError, load_case
 from jaxrans.core.state import primitive_to_conservative
-from jaxrans.post.fields import volume_fields
+from jaxrans.post.fields import VOLUME_GROUPS, volume_fields
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 SMALL_O = ("case.domain.cells_airfoil=48", "case.domain.cells_normal=24")
@@ -153,6 +154,34 @@ def test_a_3d_case_writes_the_vector_fields(tmp_path) -> None:
         np.testing.assert_array_equal(zone[name], fields[0][name])
 
 
+def test_the_chosen_groups_are_written_and_the_state_restarts(tmp_path) -> None:
+    from jaxrans import run
+    from jaxrans.io.results import read_state, read_volume
+
+    case = load_case(EXAMPLES / "naca0012_euler", SMALL_O + ("numerical.convergence.max_iters=10",
+                                                             'case.output.volume_fields=["vorticity"]'))
+    assert case.volume_fields == ("vorticity",)
+    grid = case.grid()
+    result = run(case, grid)
+    result.write(tmp_path / "chosen")
+    (zone,) = read_volume(tmp_path / "chosen" / "volume.cgns")
+    assert set(zone) - {"name", "nodes"} == {"Density", "VelocityX", "VelocityY", "Pressure", "Vorticity"}
+    inside = np.asarray(grid.interior)
+    U = read_state(tmp_path / "chosen", grid, case.flow.gamma)
+    np.testing.assert_allclose(np.asarray(U)[:, inside], np.asarray(result.U)[:, inside], rtol=1e-12, atol=1e-14)
+
+    default = dataclasses.replace(result, case=dataclasses.replace(case, volume_fields=tuple(VOLUME_GROUPS)))
+    default.write(tmp_path / "all")
+    (zone,) = read_volume(tmp_path / "all" / "volume.cgns")
+    assert {"Temperature", "Mach", "CoefPressure", "Res_Density", "TotalPressure", "Vorticity",
+            "QCriterion"} <= set(zone)
+
+
+def test_an_unknown_group_is_refused() -> None:
+    with pytest.raises(CaseError, match="volume field group"):
+        load_case(EXAMPLES / "naca0012_euler", SMALL_O + ('case.output.volume_fields=["vortex"]',))
+
+
 def test_the_default_keeps_every_field_its_name_and_its_order() -> None:
     """The fields written before the groups existed come first, as before;
     the new ones follow."""
@@ -161,6 +190,7 @@ def test_the_default_keeps_every_field_its_name_and_its_order() -> None:
     sa = ("case.freestream.reynolds=1000000.0", "case.turbulence.model=sa_noft2",
           'case.boundary_conditions.wall={"type": "no_slip_wall"}')
     case = load_case(EXAMPLES / "naca0012_euler", SMALL_O + sa)
+    assert case.volume_fields == tuple(VOLUME_GROUPS)
     grid = case.grid()
     U = state(grid, case.flow.gamma, lambda c: np.stack([0.8 + 0 * c[0], 0 * c[0]]))
     U = jnp.concatenate([U, 3.0 * U[:1]])
