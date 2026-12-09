@@ -98,6 +98,17 @@ def test_the_update_interval_defaults_to_the_solvers(solver, interval) -> None:
     assert parse_case(case, numerical).fixed_lift.update_interval == 40
 
 
+@pytest.mark.parametrize("reynolds, solver, interval", [(None, "explicit", 500), (1e6, "implicit", 25)])
+def test_the_update_interval_follows_a_defaulted_solver(reynolds, solver, interval) -> None:
+    """No ``time_integration.solver``: inviscid runs explicit, viscous implicit,
+    and the update interval is that solver's."""
+    case, numerical = minimal()
+    case["freestream"].update(target_cl=0.3, reynolds=reynolds)
+    parsed = parse_case(case, numerical)
+    assert "time_integration" not in numerical
+    assert parsed.numerics.solver == solver and parsed.fixed_lift.update_interval == interval
+
+
 def test_fixed_lift_settings_without_a_target_are_checked_and_ignored() -> None:
     """So ``--set case.freestream.target_cl=null`` makes a fixed-lift case a
     plain one (a sweep asks for it)."""
