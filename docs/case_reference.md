@@ -138,6 +138,8 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `max_physical_time` | number or null | `null` | end of the run, convective units |
 | `max_steps` | integer or null |  | most physical steps; give this, `max_physical_time`, or both (the first reached ends the run) |
 | `save_interval` | integer or null |  | write the fields every this many steps (a multiple of `convergence.block_iters`), for ParaView; null: the final state only |
+| `average_from` | number or null | `null` | convective time from which the running mean and variance of the primitive fields are taken, every step to the end; written as `Mean_*` and `RMS_*` fields of `volume.cgns`; null: none |
+| `probes` | list or null |  | points `[x, y]` (3D: `[x, y, z]`), in grid units: the primitive values of the nearest cell centre at every step, as columns `Probe<k>_<field>` of `history.csv`; null: none |
 
 ### `convergence`
 

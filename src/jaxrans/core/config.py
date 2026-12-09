@@ -235,8 +235,18 @@ class UnsteadyConfig:
     max_physical_time: float | None = None
     max_steps: int | None = None
     save_interval: int | None = None
+    average_from: float | None = None
+    probes: tuple[tuple[float, ...], ...] | None = None
 
     def __post_init__(self) -> None:
+        if self.probes is not None:
+            if not (len(self.probes) and all(isinstance(point, (list, tuple)) and len(point) in (2, 3)
+                                             and all(isinstance(c, (int, float)) and not isinstance(c, bool)
+                                                     for c in point) for point in self.probes)):
+                raise ValueError(f"probes must be a list of points [x, y] or [x, y, z], got {self.probes}")
+            object.__setattr__(self, "probes", tuple(tuple(float(c) for c in point) for point in self.probes))
+        if self.average_from is not None and not self.average_from >= 0.0:
+            raise ValueError(f"average_from must be >= 0 or null, got {self.average_from}")
         if not self.time_step > 0.0:
             raise ValueError(f"time_step must be positive, got {self.time_step}")
         if self.max_inner_iters < 1:

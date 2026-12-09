@@ -214,6 +214,12 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
             "or both (the first reached ends the run)"),
         Key("save_interval", "integer|null", _U.save_interval, "write the fields every this many steps (a "
             "multiple of `convergence.block_iters`), for ParaView; null: the final state only"),
+        Key("average_from", "number|null", _U.average_from, "convective time from which the running mean and "
+            "variance of the primitive fields are taken, every step to the end; written as `Mean_*` and `RMS_*` "
+            "fields of `volume.cgns`; null: none"),
+        Key("probes", "list|null", _U.probes, "points `[x, y]` (3D: `[x, y, z]`), in grid units: the primitive "
+            "values of the nearest cell centre at every step, as columns `Probe<k>_<field>` of `history.csv`; "
+            "null: none"),
     ),
     "convergence": (
         Key("max_iters", "integer", _N.max_iters, "iteration ceiling (steady)"),

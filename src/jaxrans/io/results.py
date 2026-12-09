@@ -1,6 +1,7 @@
 """A result directory: what a run writes, and reading it back.
 
-    volume.cgns    grid, boundary patches and cell fields (post/fields.py), every block
+    volume.cgns    grid, boundary patches and cell fields (post/fields.py), every block;
+                   time-accurate with ``unsteady.average_from``: ``Mean_*`` and ``RMS_*`` fields too
     surface.dat    wall distributions, one Tecplot zone per body
     volume.dat     optional (``tecplot=True``): volume.cgns as a Tecplot ASCII file
     history.csv    one row per iteration (io/monitor.py); time-accurate: one per physical step
@@ -39,6 +40,9 @@ VOLUME, SURFACE, HISTORY, SUMMARY = "volume.cgns", "surface.dat", "history.csv",
 VOLUME_TECPLOT, RESTART = "volume.dat", "restart.cgns"
 PREVIOUS = "Previous"
 """Suffix of the fields of ``U^n-1`` in ``restart.cgns``."""
+MEAN, M2, RMS = "Mean_", "M2_", "RMS_"
+"""Prefixes of the time statistics: ``volume.cgns`` holds ``Mean_`` and
+``RMS_`` fields, ``restart.cgns`` the running ``Mean_`` and ``M2_``."""
 
 SURFACE_NAMES = {"x": "X", "y": "Y", "z": "Z", "x_streamwise": "X_Streamwise", "cp": "CoefPressure",
                  "p": "Pressure", "cf": "CoefFriction", "cf_x": "CoefFrictionX", "cf_y": "CoefFrictionY",
@@ -238,12 +242,17 @@ def conservative_names(rows: int, dim: int) -> list[str]:
     return flow + [f"TurbulenceRow{k + 1}" for k in range(rows - len(flow))]
 
 
-def write_restart(path: Path, grid, U, U_previous, title: str) -> Path:
+def write_restart(path: Path, grid, U, U_previous, title: str, statistics=None) -> Path:
     """``restart.cgns``: the conservative rows of ``U`` and ``U_previous``
-    (canvases of ``grid``) per block, as the solver holds them."""
+    (canvases of ``grid``) per block, as the solver holds them; with
+    ``statistics`` (``{name: (mean, m2)}``, canvases), the running sums of the
+    time averages as ``Mean_<name>`` and ``M2_<name>``."""
     names = conservative_names(np.shape(U)[0], grid.dim)
     fields = [{**dict(zip(names, np.asarray(now))), **{n + PREVIOUS: v for n, v in zip(names, np.asarray(before))}}
               for now, before in zip(grid.unpack(U), grid.unpack(U_previous))]
+    for name, (mean, m2) in (statistics or {}).items():
+        for block, m, s2 in zip(fields, grid.unpack(np.asarray(mean)), grid.unpack(np.asarray(m2))):
+            block[f"{MEAN}{name}"], block[f"{M2}{name}"] = np.asarray(m), np.asarray(s2)
     return write_cgns(path, mesh_zones(grid.mesh, fields), cell_dim=grid.dim, physical_dim=grid.dim,
                       families=mesh_families(grid.mesh), description=title)
 
@@ -255,7 +264,10 @@ class Restart:
     ``U_previous``; their physical cells only are meant, the rest is filled
     by the caller), the ``step`` reached, its ``time`` (convective), the time
     steps (``time_step`` convective, ``time_step_code`` in the solver's unit)
-    and the ``cfl`` the inner iteration had reached."""
+    and the ``cfl`` the inner iteration had reached. With time averages, their
+    running sums: ``samples``, ``mean`` and ``m2`` (``(fields, *canvas)``, the
+    fields in the order written) and the ``average_from`` they were taken
+    with; ``None`` without."""
 
     directory: Path
     U: Any
@@ -265,6 +277,10 @@ class Restart:
     time_step: float
     time_step_code: float
     cfl: float
+    samples: Any = None
+    mean: Any = None
+    m2: Any = None
+    average_from: float | None = None
 
 
 def read_restart(directory: str | Path, grid) -> Restart | None:
@@ -279,14 +295,20 @@ def read_restart(directory: str | Path, grid) -> Restart | None:
     if record is None or not (directory / RESTART).exists():
         return None
     zones = _zones_on(directory / RESTART, grid)
-    rows = sum(1 for name in zones[0] if name not in ("name", "nodes") and not name.endswith(PREVIOUS))
+    fields = [name for name in zones[0] if name not in ("name", "nodes")]
+    rows = sum(1 for name in fields if "_" not in name and not name.endswith(PREVIOUS))
     names = conservative_names(rows, grid.dim)
 
-    def state(suffix: str):
-        return grid.pack([jnp.asarray(np.stack([zone[n + suffix] for n in names])) for zone in zones], 1.0)
+    def stacked(names: list[str]):
+        return grid.pack([jnp.asarray(np.stack([zone[n] for n in names])) for zone in zones], 1.0)
 
-    return Restart(directory, state(""), state(PREVIOUS), int(record["step"]), float(record["time"]),
-                   float(record["time_step"]), float(record["time_step_code"]), float(record["cfl"]))
+    averaged = [name[len(MEAN):] for name in fields if name.startswith(MEAN)]
+    statistics = {} if not averaged or "samples" not in record else {
+        "samples": float(record["samples"]), "mean": stacked([MEAN + n for n in averaged]),
+        "m2": stacked([M2 + n for n in averaged]), "average_from": record.get("average_from")}
+    return Restart(directory, stacked(names), stacked([n + PREVIOUS for n in names]), int(record["step"]),
+                   float(record["time"]), float(record["time_step"]), float(record["time_step_code"]),
+                   float(record["cfl"]), **statistics)
 
 
 def config_record(case) -> dict[str, Any]:

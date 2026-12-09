@@ -53,6 +53,7 @@ from .io.monitor import RunLog, write_history_csv
 from .io.results import (HISTORY, RESTART, SUMMARY, SURFACE, VOLUME, VOLUME_TECPLOT, Restart, SavedResult,
                          config_record, read_restart, read_state, snapshot_name, write_restart, write_summary,
                          write_surface, write_time_history, write_volume, write_volume_tecplot)
+from .post import statistics as stats
 from .post.fields import residual_and_distance, volume_fields, wall_fields
 from .solvers import explicit, implicit, unsteady
 from .solvers.driver import ConvergenceHistory, ExitReason, TimeMarch, run_in_time, run_to_steady, steps_to
@@ -366,16 +367,31 @@ class UnsteadyResult:
     """The step the run started from: nonzero when it continued another (``restart``)."""
     cfl: float = float("nan")
     """The inner iteration's CFL at the end, which an exact continuation needs."""
+    statistics: stats.Statistics | None = None
+    """The running mean and variance at the end (``unsteady.average_from``)."""
+
+    @property
+    def mean(self) -> Array | None:
+        """The time mean of the primitive fields, ``(rows, *canvas)``."""
+        return None if self.statistics is None else self.statistics.mean
+
+    @property
+    def variance(self) -> Array | None:
+        """The time variance (population) of the primitive fields."""
+        return None if self.statistics is None else stats.variance(self.statistics)
 
     def _series(self, name: str) -> np.ndarray:
         """A per-step record; empty when the run was interrupted before its first block."""
-        return np.zeros(0) if self.march.outputs is None else self.march.outputs[name]
+        outputs = self.march.outputs
+        return np.zeros(0) if outputs is None or name not in outputs else outputs[name]
 
     cl = property(lambda self: self._series("cl"))
     cd = property(lambda self: self._series("cd"))
     cm = property(lambda self: self._series("cm"))
     inner_iters = property(lambda self: self._series("inner_iters"))
     orders = property(lambda self: self._series("orders"))
+    probes = property(lambda self: self._series("probes"))
+    """``(steps, probes, fields)``: the probes' primitive values (``unsteady.probes``)."""
 
     @property
     def steps(self) -> int:
@@ -425,7 +441,13 @@ def make_time_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
     ``cm``. As in ``make_stepper``, ``freestream`` and ``mu_inf``, possibly
     traced, replace the case's, and ``initial`` the freestream start; the time
     step, in the solver's unit (default the case's, ``code_time_step``), is
-    carried by the state and may be traced too (``solvers/unsteady.py``)."""
+    carried by the state and may be traced too (``solvers/unsteady.py``).
+
+    With ``unsteady.average_from``, the state carries the running mean and
+    variance of the primitive fields (``state.statistics``,
+    ``post/statistics.py``), every step from ``averaging_start`` on added;
+    with ``unsteady.probes``, the record holds ``probes``, ``(probes,
+    fields)``, the primitive values at their cells (``probe_cells``)."""
     config = _time_accurate(case)
     flow, numerics = case.flow, case.numerics
     reference = case.grid_spec.force_reference()
@@ -436,14 +458,47 @@ def make_time_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
     advance = unsteady.make_physical_step(_newton_step(case, grid, operator, freestream, mu_inf), operator,
                                           config.temporal_discretization, config.max_inner_iters,
                                           config.inner_tol)
+    components = swept_atlas(grid, flow).components
+    first = averaging_start(case)
+    cells = probe_cells(case, grid)
 
     def step(state):
         state, record = advance(state)
-        coefficients = force_coefficients(state.newton.U, grid, flow, reference, freestream=freestream,
-                                          mu_inf=mu_inf)
-        return state, {**record, **{name: coefficients[name] for name in ("cl", "cd", "cm")}}
+        U = state.newton.U
+        coefficients = force_coefficients(U, grid, flow, reference, freestream=freestream, mu_inf=mu_inf)
+        record = {**record, **{name: coefficients[name] for name in ("cl", "cd", "cm")}}
+        if first is not None or cells is not None:
+            fields = stats.primitive_rows(U, flow.gamma, components)
+            if first is not None:     # the window, in steps: fixed for a case, a batch shares it
+                weight = (state.step_index >= first).astype(U.dtype)
+                state = state._replace(statistics=stats.accumulate(state.statistics, fields, weight))
+            if cells is not None:
+                record["probes"] = stats.probe_values(fields, cells)
+        return state, record
 
-    return step, unsteady.initial_state(newton, code_time_step(case) if time_step is None else time_step)
+    start = unsteady.initial_state(newton, code_time_step(case) if time_step is None else time_step)
+    if first is not None:
+        start = start._replace(statistics=stats.empty(stats.primitive_rows(newton.U, flow.gamma, components)))
+    return step, start
+
+
+def averaging_start(case: Case) -> int | None:
+    """The first step of the time averages: the first whose time reaches
+    ``unsteady.average_from`` (at least step 1); ``None`` without averages."""
+    config = case.unsteady
+    if config.average_from is None:
+        return None
+    return max(1, steps_to(config.average_from, config.time_step))
+
+
+def probe_cells(case: Case, grid: Atlas) -> np.ndarray | None:
+    """The flat canvas cells of ``unsteady.probes``: the nearest cell centres."""
+    if case.unsteady.probes is None:
+        return None
+    try:
+        return stats.probe_cells(grid.grid.centres, grid.interior, case.unsteady.probes)
+    except ValueError as error:
+        raise CaseError(f"'unsteady.probes': {error}") from None
 
 
 def restarted(state: unsteady.UnsteadyState, restart: Restart, grid: Atlas) -> unsteady.UnsteadyState:
@@ -454,11 +509,17 @@ def restarted(state: unsteady.UnsteadyState, restart: Restart, grid: Atlas) -> u
     step takes the scheme's own coefficients (``unsteady.make_physical_step``)."""
     newton = state.newton
     dtype = newton.U.dtype
-    return state._replace(
+    state = state._replace(
         newton=newton._replace(U=warm_start(newton.U, restart.U, grid),
                                cfl=jnp.broadcast_to(jnp.asarray(restart.cfl, dtype), newton.cfl.shape)),
         U_prev=warm_start(state.U_prev, restart.U_previous, grid),
         step_index=jnp.broadcast_to(jnp.asarray(restart.step, state.step_index.dtype), state.step_index.shape))
+    if state.statistics is None or restart.samples is None:
+        return state
+    running = state.statistics
+    return state._replace(statistics=stats.Statistics(
+        jnp.broadcast_to(jnp.asarray(restart.samples, dtype), running.samples.shape),
+        warm_start(running.mean, restart.mean, grid), warm_start(running.m2, restart.m2, grid)))
 
 
 def resolve_restart(case: Case, grid: Atlas, source: str | Path | SavedResult | Restart,
@@ -487,6 +548,13 @@ def resolve_restart(case: Case, grid: Atlas, source: str | Path | SavedResult | 
                       f"({dt:g}): the run starts from its last state at step 0, the first step first order",
                       RuntimeWarning, stacklevel=3)
         return None
+    first = averaging_start(case)
+    if restart.samples is not None and (first is None or restart.average_from != config.average_from):
+        restart = replace(restart, samples=None, mean=None, m2=None)
+    if first is not None and restart.samples is None and restart.step >= first:
+        # Not a RuntimeWarning: the march itself continues exactly, and a batch need not refuse it.
+        warnings.warn(f"{restart.directory} holds no time averages from t = {config.average_from:g}: they "
+                      f"start at step {restart.step + 1}", UserWarning, stacklevel=3)
     return restart
 
 
@@ -539,7 +607,8 @@ class _TimeOutput:
             self.directory / HISTORY,
             {"Step": steps, "Time_Code": steps * self.dt, "Time": steps * config.time_step,
              "Inner_Iterations": record["inner_iters"], "Orders": record["orders"],
-             "CL": record["cl"], "CD": record["cd"], "CM": record["cm"]}, append=self.begun)
+             "CL": record["cl"], "CD": record["cd"], "CM": record["cm"], **self.probe_columns(record)},
+            append=self.begun)
         self.begun = True
         if config.save_interval is not None and taken % config.save_interval == 0:
             write_volume(self.directory / snapshot_name(taken), self.grid.mesh,
@@ -547,20 +616,54 @@ class _TimeOutput:
                          f"{self.title}, step {taken}, time {taken * config.time_step:g}")
             self.saved.append(taken)
 
+    def field_names(self, rows: int) -> list[str]:
+        return stats.field_names(rows, swept_atlas(self.grid, self.case.flow).components)
+
+    def probe_columns(self, record: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        """``Probe<k>_<field>``: the probes' values of a block's steps."""
+        if "probes" not in record:
+            return {}
+        values = record["probes"]                                   # (steps, probes, fields)
+        names = self.field_names(values.shape[2])
+        return {f"Probe{k + 1}_{name}": values[:, k, r] for k in range(values.shape[1]) for r, name in enumerate(names)}
+
     def finish(self, result: "UnsteadyResult", timing: dict, tecplot: bool = False, extra: dict | None = None) -> None:
-        """``volume.cgns`` (``volume.dat`` with ``tecplot``), ``surface.dat``,
+        """``volume.cgns`` (``volume.dat`` with ``tecplot``), with the time
+        averages as ``Mean_*`` and ``RMS_*`` fields; ``surface.dat``,
         ``restart.cgns`` and ``summary.json``, whose ``time.restart`` holds the
         scalars an exact continuation needs (``io/results.py``)."""
         case, grid, directory, march = self.case, self.grid, self.directory, result.march
         flow, config = case.flow, case.unsteady
         _, distance = residual_and_distance(case, grid, result.U)
         fields = volume_fields(case, grid, result.U, distance=distance)
+        step = self.start + march.n_steps
+        averages, running, restart_record = {}, None, {}
+        if result.statistics is not None:
+            mean, deviation = np.asarray(result.mean), np.sqrt(np.asarray(result.variance))
+            names = self.field_names(mean.shape[0])
+            for block, m, d in zip(fields, grid.unpack(mean), grid.unpack(deviation)):
+                block.update({f"Mean_{n}": m[r] for r, n in enumerate(names)})
+                block.update({f"RMS_{n}": d[r] for r, n in enumerate(names)})
+            running = {n: (mean[r], np.asarray(result.statistics.m2)[r]) for r, n in enumerate(names)}
+            samples = float(result.statistics.samples)
+            first = averaging_start(case)
+            restart_record = {"samples": samples, "average_from": config.average_from}
+            averages = {"averaging": {"average_from": config.average_from, "first_step": first,
+                                      "last_step": step if samples else None, "samples": int(samples),
+                                      "time_from": first * config.time_step,
+                                      "time_to": step * config.time_step if samples else None,
+                                      "fields": [f"Mean_{n}" for n in names] + [f"RMS_{n}" for n in names],
+                                      "variance": "population (M2 / samples)"}}
+        if config.probes is not None:
+            centres = np.asarray(grid.grid.centres).reshape(grid.dim, -1)
+            averages["probes"] = [{"name": f"Probe{k + 1}", "point": list(point),
+                                   "cell_centre": centres[:, cell].tolist()}
+                                  for k, (point, cell) in enumerate(zip(config.probes, probe_cells(case, grid)))]
         write_volume(directory / VOLUME, grid.mesh, fields, flow, self.title)
         if tecplot:
             write_volume_tecplot(directory / VOLUME_TECPLOT, grid.mesh, fields, self.title)
         write_surface(directory / SURFACE, wall_fields(case, grid, result.U, distance), grid.walls.faces, self.title)
-        step = self.start + march.n_steps
-        write_restart(directory / RESTART, grid, result.U, result.U_previous, f"{self.title}, step {step}")
+        write_restart(directory / RESTART, grid, result.U, result.U_previous, f"{self.title}, step {step}", running)
         forces = result.forces
         write_summary(directory / SUMMARY, {
             "case": case.name, "description": case.description,
@@ -573,9 +676,10 @@ class _TimeOutput:
                      "inner_iterations_mean": float(result.inner_iters.mean()) if march.n_steps else 0.0,
                      "orders_mean": float(result.orders.mean()) if march.n_steps else 0.0,
                      "snapshots": list(self.saved),
+                     **averages,
                      "restart": {"file": RESTART, "step": step, "time": step * config.time_step,
                                  "time_code": step * self.dt, "time_step": config.time_step,
-                                 "time_step_code": self.dt, "cfl": result.cfl}},
+                                 "time_step_code": self.dt, "cfl": result.cfl, **restart_record}},
             "timing": timing,
             "grid": {"source": case.grid_spec.describe(case.directory), "cells": grid.cells,
                      "quality": quality(grid.mesh).record()},
@@ -645,7 +749,8 @@ def run_unsteady(case: Case, grid: Atlas | None = None, *, initial: Array | None
         case=case, grid=grid, U=state.newton.U, U_previous=state.U_prev,
         forces=integrate_forces(state.newton.U, grid, flow, reference), march=march,
         time=steps * config.time_step, time_code=steps * dt, directory=output.directory,
-        snapshots=tuple(output.saved), start_step=first, cfl=float(state.newton.cfl))
+        snapshots=tuple(output.saved), start_step=first, cfl=float(state.newton.cfl),
+        statistics=state.statistics)
     output.finish(result, {"total_s": march.seconds, "first_block_s": march.first_block_seconds,
                            "cells": grid.cells}, tecplot)
     return result
@@ -720,9 +825,14 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
         start = jax.jit(jax.vmap(lambda f, m, dt, u: stepper(f, m, dt, u)[1],
                                  in_axes=(0, 0, 0, 0 if per_point else None)))(q, mu, jnp.asarray(dts, dtype), initial)
     if resumed is not None:
+        averaged = all(r.samples is not None for r in resumed)
         stacked = Restart(resumed[0].directory, jnp.stack([r.U for r in resumed]),
                           jnp.stack([r.U_previous for r in resumed]), first, first * config.time_step,
-                          config.time_step, float("nan"), jnp.asarray([r.cfl for r in resumed], dtype))
+                          config.time_step, float("nan"), jnp.asarray([r.cfl for r in resumed], dtype),
+                          **({} if not averaged else {
+                              "samples": jnp.asarray([r.samples for r in resumed], dtype),
+                              "mean": jnp.stack([r.mean for r in resumed]),
+                              "m2": jnp.stack([r.m2 for r in resumed])}))
         start = restarted(start, stacked, grid)
 
     root = Path(directory) if directory is not None else case.output / f"{case.name}_sweep"
@@ -761,7 +871,9 @@ def run_unsteady_batch(case: Case, points: Sequence[Point], grid: Atlas | None =
             case=sub, grid=grid, U=U, U_previous=states.U_prev[k],
             forces=integrate_forces(U, grid, sub.flow, reference), march=own,
             time=steps * config.time_step, time_code=steps * dts[k], directory=output.directory,
-            snapshots=tuple(output.saved), start_step=first, cfl=float(states.newton.cfl[k]))
+            snapshots=tuple(output.saved), start_step=first, cfl=float(states.newton.cfl[k]),
+            statistics=None if states.statistics is None else jax.tree_util.tree_map(lambda a: a[k],
+                                                                                     states.statistics))
         output.finish(result, timing, tecplot, {"batch": {"point": point.name, "alpha": point.alpha,
                                                           "mach": point.mach,
                                                           "points": [p.name for p in points]}})

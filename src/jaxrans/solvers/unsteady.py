@@ -41,7 +41,7 @@ built (``initial_state``), not in the traced code.
 from __future__ import annotations
 
 import math
-from typing import Callable, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -72,12 +72,17 @@ def get_time_scheme(name: str) -> tuple[float, float, float]:
 class UnsteadyState(NamedTuple):
     """``newton.U`` is ``U^n``, ``U_prev`` is ``U^n-1``; ``step_index`` counts
     the physical steps taken from the start of the run; ``dt`` is the
-    physical step in the solver's time unit (``core/constants.py``)."""
+    physical step in the solver's time unit (``core/constants.py``).
+    ``statistics``: what the caller accumulates over the steps (a pytree,
+    ``post/statistics.py``; ``None``, no leaf, by default), carried through
+    the step untouched so that it is part of the one state a driver, a
+    batch's mask or a derivative sees."""
 
     newton: ImplicitState
     U_prev: Array
     step_index: Array
     dt: Array
+    statistics: Any = None
 
 
 def check_time_step(dt: float) -> None:
@@ -150,7 +155,7 @@ def make_physical_step(
         newton, k, first_norm, last_norm = lax.while_loop(
             running, iterate, (start, jnp.zeros((), dtype=jnp.int32), infinity, infinity))
         orders = jnp.log10(jnp.maximum(first_norm, 1e-300) / jnp.maximum(last_norm, 1e-300))
-        return (UnsteadyState(newton, U_n, state.step_index + 1, state.dt),
+        return (state._replace(newton=newton, U_prev=U_n, step_index=state.step_index + 1),
                 {"inner_iters": k, "orders": orders})
 
     return step

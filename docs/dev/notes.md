@@ -132,6 +132,27 @@ last 10 judged; 16-core CPU.
   `--restart` did before. A batch refuses instead: its points share one
   step count and one number of steps to take, and a point falling back to
   step 0 among points at step N would have neither.
+- **Time averages are carried in the state, by Welford's update.** The
+  running mean and variance ride in `UnsteadyState.statistics` and are
+  updated inside the compiled step, weighted 0 before `average_from` and 1
+  after, so the window is no branch and no shape change: a batch averages
+  each case under `jax.vmap`, a derivative goes through them, and nothing
+  leaves the device per step. Averaging on the host between blocks was
+  rejected: it would see one state a block, not every step, and would cut
+  the derivative. A sum of squares was rejected for cancellation (a
+  fluctuation of 1e-4 of the mean loses half the digits of the variance);
+  Welford's recurrence (Welford, Technometrics 4 (1962)) matches numpy's
+  two-pass variance to round-off. Cost: two more fields of the size of the
+  state per case, only when `average_from` is set. The means go into
+  `volume.cgns` (`Mean_*`, `RMS_*`) rather than a `mean.cgns`: ParaView
+  opens one file with the last state and its averages side by side.
+- **A probe is the nearest cell centre, not an interpolation.** The cell is
+  found once on the host (distance to every block-cell centre), and the
+  step gathers its values: one index, traced like the rest. Interpolating
+  needs the enclosing cell and its neighbours across block interfaces, for
+  a difference of the order of the reconstruction error of one cell. The
+  values go to `history.csv` as columns: one row per step already exists
+  there, and a second file would repeat the step and time columns.
 
 ## solvers/driver.py
 

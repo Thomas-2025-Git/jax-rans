@@ -254,7 +254,7 @@ def _march(args, case, grid, out: Path, console) -> int:
     if args.restart is not None:
         try:
             with warnings.catch_warnings(record=True) as caught:
-                warnings.simplefilter("always", RuntimeWarning)
+                warnings.simplefilter("always")
                 restart = resolve_restart(case, grid, args.restart, code_time_step(case))
             for warning in caught:
                 print(f"warning  {warning.message}", file=console)
