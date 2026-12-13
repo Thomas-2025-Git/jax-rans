@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **A step whose linear solve barely reduced anything cuts the CFL**
+  (reduction 0.9 or above), with every Jacobian. Before, such a step was
+  accepted and the CFL held: DPW-5 L1 at `cfl_max` 1e4 took null steps
+  from step 350 on. Runs that never reach 0.9 are unchanged.
+- **Docs: grid sequencing for 3D cases** (good-practice): DPW-5 L1 with 3
+  levels settles 1.4 times faster, CL within 1e-3 2.8 times faster.
+- **Where a run is held back.** `history.csv` gains, per iteration, the
+  share of cells whose update was bounded (`Bound_Share`), where the
+  smallest factor was (`Bound_X/Y/Z`) and which quantity set it
+  (`Bound_Var`: density, pressure, `nu~`), and the largest residual of every
+  equation with its location (`Res_Max_<equation>`); columns appended at the
+  end.
+- **Settled forces are judged over a fixed window**,
+  `convergence.settle_window` (500 iterations, at least four blocks),
+  instead of the last quarter of the run: a slow monotone drift no longer
+  keeps a long run open as the window grows with it. A run shorter than the
+  window never settles (before: 16 blocks).
+
 - **A case split over several GPUs reads its monitors reliably.** The
   per-step reports are now returned replicated on every device; before, the
   compiler could leave one without a sharding on large grids (SuperWing L0,

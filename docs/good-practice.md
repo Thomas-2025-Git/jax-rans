@@ -62,6 +62,12 @@ few orders: prefer `van_albada` with a boundary layer.
   flow settled separated (CL 1.5 to 1.6, CD 0.3 to 0.4), and the fine grid
   then took thousands of iterations to wash it out; start those from the
   freestream.
+- **3D: use as many `grid_sequencing` levels as the grid allows.** Every
+  block's cell counts must halve that many times (a 90-cell span allows
+  one). DPW-5 L1 (639k cells) with 3 levels settled in 3097 s instead of
+  4317, CL within 1e-3 of its final value after 612 s instead of 1701,
+  same forces. A larger `krylov_subspace` or `cfl_max` does not help there:
+  the steps are the flow's transient, not the linear solve.
 - `"implicit": {"krylov_subspace": 30, "krylov_restarts": 3}` makes each
   iteration 2 to 3 times more expensive. It paid off only on transonic
   polars past about 4 degrees (RAE 2822: every angle to 7 degrees settled,
@@ -71,7 +77,7 @@ few orders: prefer `van_albada` with a boundary layer.
 
 A run stops as `converged` (the residual fell by `convergence.tol`),
 `settled` (CL, CD and CM each moved less than `convergence.forces_tol` over
-the last quarter of the run, with the residual at least
+the last `convergence.settle_window` iterations (500), with the residual at least
 `convergence.settle_orders`, 2, orders down), or one of `max_iters`,
 `stalled`, `non_finite`, `interrupted` ([running cases](guide.md#when-a-run-stops)).
 

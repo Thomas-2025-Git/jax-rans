@@ -52,7 +52,7 @@ of settings.
 | `suite`, `order` | the suite, and the case's place in it |
 | `levels` | grid levels, coarsest first: each a set of `domain` keys merged into `case.json` |
 | `reference` | sourced CL / CD, optional Cf at one station, spread between sources, tolerances, `isolates`, `sources`, `notes` |
-| `settled_cl_spread` | largest CL range over the last quarter of blocks that counts as settled |
+| `settled_cl_spread` | largest CL range over the settling window (`convergence.settle_window`) that counts as settled |
 
 `references/<source>/` holds the published data, each with a README naming its
 source.

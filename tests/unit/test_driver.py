@@ -7,6 +7,7 @@ own peak, and the march must end only when every case is finished.
 from __future__ import annotations
 
 import jax.numpy as jnp
+import numpy as np
 
 from jaxrans.solvers.driver import ExitReason, run_to_steady
 
@@ -94,3 +95,23 @@ def test_a_restart_is_judged_against_the_peak_it_continues_from() -> None:
     assert continued.n_iters < own.n_iters
     assert continued.peak == 1.0 and own.peak == 0.5e-4
     assert continued.orders_dropped >= 6.0                # counted from 1.0, as the source run would
+
+
+def test_forces_are_judged_over_a_fixed_window() -> None:
+    """``settled`` looks at the last ``settle_window`` iterations, not a share
+    of the run: a run whose forces drifted early and then held still settles
+    however long the drift was (with the last quarter, 2400 iterations of
+    drift kept a 4000-iteration run open); a drift inside the window does not."""
+    from jaxrans.core.config import NumericsConfig
+    from jaxrans.simulation import settled, window_blocks
+
+    numerics = NumericsConfig(forces_tol=1e-4, settle_window=500)
+    assert window_blocks(numerics, 20) == 25 and window_blocks(numerics, 200) == 4
+    drift = np.linspace(0.40, 0.50, 120)                       # 2400 iterations, 1e-5 per 20
+    still = np.full(80, 0.50)                                  # 1600 iterations at rest
+    cl = np.concatenate([drift, still])
+    forces = np.stack([cl, 0.02 + 0 * cl, -0.1 + 0 * cl])
+    assert settled(numerics, forces, peak=1.0, last=1e-3, block_iters=20)
+    assert not settled(numerics, forces[:, :130], peak=1.0, last=1e-3, block_iters=20)   # drift in the window
+    assert not settled(numerics, forces, peak=1.0, last=1e-1, block_iters=20)            # 1 order: too soon
+    assert not settled(NumericsConfig(forces_tol=None), forces, peak=1.0, last=1e-3, block_iters=20)

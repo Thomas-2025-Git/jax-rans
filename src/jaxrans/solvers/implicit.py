@@ -52,17 +52,23 @@ def initial_state(
     )
 
 
+LINEAR_HOLD = 0.9
+"""A step holds the CFL only below this linear reduction; above it (still
+accepted below 1) the CFL is cut."""
+
+
 CELL_SHARE = 1e-3
 """``relaxation: cell``: the CFL still grows while at most this share of the
 interior cells has its update bounded."""
 
 
-def change_ratio(dU: Array, U: Array, gamma: float, dim: int = 2) -> Array:
-    """Per cell, the largest relative change ``dU`` makes: of density, of
-    pressure, and of ``nu~`` over ``max(|nu~|, nu_inf)`` (``nu_hat`` is
-    stored over ``nu_inf``, so the floor is 1). The pressure change is
-    linearized, ``dp = (gamma - 1)(dE - V.d(rho V) + |V|^2/2 d rho)``, which is
-    what a small step does to it. Shape: the canvas."""
+def change_ratios(dU: Array, U: Array, gamma: float, dim: int = 2) -> Array:
+    """Per cell, the relative change ``dU`` makes to each bounded quantity,
+    stacked in ``monitors.BOUND_VARIABLES`` order: density, pressure, and
+    (with SA) ``nu~`` over ``max(|nu~|, nu_inf)`` (``nu_hat`` is stored over
+    ``nu_inf``, so the floor is 1). The pressure change is linearized,
+    ``dp = (gamma - 1)(dE - V.d(rho V) + |V|^2/2 d rho)``, which is what a
+    small step does to it. Shape: ``(2 or 3, *canvas)``."""
     rows = Rows(dim)
     rho, velocity, p = conservative_to_primitive(U, gamma, dim)
     d_rho = dU[RHO]
@@ -70,12 +76,17 @@ def change_ratio(dU: Array, U: Array, gamma: float, dim: int = 2) -> Array:
     for k in range(dim):
         d_e = d_e - velocity[k] * dU[1 + k]
     d_p = (gamma - 1.0) * (d_e + 0.5 * dot(velocity, velocity) * d_rho)
-    ratio = jnp.maximum(jnp.abs(d_rho) / rho, jnp.abs(d_p) / p)
+    ratios = [jnp.abs(d_rho) / rho, jnp.abs(d_p) / p]
     if U.shape[0] > rows.n_flow:
         nu_hat = U[rows.nu] / rho
         d_nu_hat = (dU[rows.nu] - nu_hat * d_rho) / rho
-        ratio = jnp.maximum(ratio, jnp.abs(d_nu_hat) / jnp.maximum(jnp.abs(nu_hat), 1.0))
-    return ratio
+        ratios.append(jnp.abs(d_nu_hat) / jnp.maximum(jnp.abs(nu_hat), 1.0))
+    return jnp.stack(ratios)
+
+
+def change_ratio(dU: Array, U: Array, gamma: float, dim: int = 2) -> Array:
+    """Per cell, the largest relative change ``dU`` makes (``change_ratios``). Shape: the canvas."""
+    return jnp.max(change_ratios(dU, U, gamma, dim), axis=0)
 
 
 def relax(dU: Array, U: Array, gamma: float, fraction: float | None, dim: int = 2) -> tuple[Array, Array]:
@@ -92,19 +103,25 @@ def relax(dU: Array, U: Array, gamma: float, fraction: float | None, dim: int = 
 
 
 def relax_cells(dU: Array, U: Array, gamma: float, fraction: float | None, interior: Array,
-                dim: int = 2) -> tuple[Array, Array, Array]:
+                dim: int = 2) -> tuple[Array, Array, Array, Array, Array]:
     """Scale each cell's ``dU`` by its own factor ``min(1, fraction /
     change_ratio)``: a few cells far from converged (a corner, a checkerboard)
     no longer shrink the step of every other cell. The fixed point is
     unchanged (near it no cell is bounded). Returns ``(scaled dU, smallest
-    factor over the interior, share of interior cells bounded)``."""
+    factor over the interior, share of interior cells bounded, flat canvas
+    index of the smallest factor, the quantity that set it)``: the last two
+    say where a run is held back (``history.csv`` ``Bound_*``)."""
     one = jnp.ones((), dU.dtype)
     if fraction is None:
-        return dU, one, jnp.zeros((), dU.dtype)
-    factor = jnp.minimum(1.0, fraction / jnp.maximum(change_ratio(dU, U, gamma, dim), 1e-300))
+        return dU, one, jnp.zeros((), dU.dtype), jnp.zeros((), jnp.int32), jnp.full((), -1, jnp.int32)
+    ratios = change_ratios(dU, U, gamma, dim)
+    factor = jnp.minimum(1.0, fraction / jnp.maximum(jnp.max(ratios, axis=0), 1e-300))
     factor = jnp.where(interior, factor, 1.0)
+    variable = jnp.where(factor < 1.0, jnp.argmax(ratios, axis=0), -1).astype(jnp.int32)
     bounded = jnp.sum(jnp.where(interior, factor < 1.0, False)) / jnp.maximum(jnp.sum(interior), 1)
-    return factor[None] * dU, jnp.min(factor), bounded.astype(dU.dtype)
+    cell = jnp.argmin(factor.ravel())
+    return (factor[None] * dU, factor.ravel()[cell], bounded.astype(dU.dtype), cell.astype(jnp.int32),
+            variable.ravel()[cell])
 
 
 def make_newton_step(
@@ -158,12 +175,14 @@ def make_newton_step(
         )
 
         # Bound how far an accepted step may go (ImplicitConfig.max_relative_update).
+        bound = None
         if per_cell:
             # Each cell its own factor. The linear solve is judged unscaled (how
             # well GMRES solved the system); the CFL may still grow while only a
             # few cells are bounded (CELL_SHARE).
-            dU, omega, bounded = relax_cells(dU, U, gamma, config.max_relative_update,
-                                             operator.atlas.interior, operator.components)
+            dU, omega, bounded, bound_cell, bound_variable = relax_cells(
+                dU, U, gamma, config.max_relative_update, operator.atlas.interior, operator.components)
+            bound = (bounded, bound_cell, bound_variable)
             linear_reduction = jnp.linalg.norm(action + residual) / jnp.maximum(
                 jnp.linalg.norm(residual), 1e-300
             )
@@ -190,10 +209,15 @@ def make_newton_step(
         # achieved, capped, and only when the Krylov solve earned it. Mulder and
         # van Leer, J. Comput. Phys. 59 (1985).
         reduction = state.residual_norm / jnp.maximum(norm, 1e-300)
+        # A step that barely solved its system also cuts the CFL: at too large
+        # a CFL the Krylov solve reduces nothing, and the near-null steps would
+        # hold the CFL there for good (DPW-5 L1 at cfl_max 1e4: frozen at CFL
+        # 6040 with reduction 0.999999).
+        hold = accept & (linear_reduction < LINEAR_HOLD)
         cfl_next = jnp.where(
             accept & (linear_reduction < config.krylov_success) & may_grow,
             cfl * jnp.clip(reduction, 1.0, config.cfl_growth),
-            jnp.where(accept, cfl, cfl / config.cfl_cutback),
+            jnp.where(hold, cfl, cfl / config.cfl_cutback),
         )
 
         new_state = ImplicitState(
@@ -203,7 +227,7 @@ def make_newton_step(
         )
         if not monitors:
             return new_state, norm
-        return new_state, report(operator, residual, norm, cfl, linear_reduction, omega)
+        return new_state, report(operator, residual, norm, cfl, linear_reduction, omega, bound)
 
     return step
 

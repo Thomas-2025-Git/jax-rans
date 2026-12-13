@@ -312,6 +312,7 @@ def parse_case(case_doc: dict, numerical_doc: dict, directory: Path = Path("."))
         tol=convergence["tol"],
         forces_tol=convergence["forces_tol"],
         settle_orders=convergence["settle_orders"],
+        settle_window=convergence["settle_window"],
         solver=stepping["solver"] or ("explicit" if flow.inviscid else "implicit"),
         far_field=far_field,
     )

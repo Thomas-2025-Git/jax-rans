@@ -38,16 +38,24 @@ from .solvers.monitors import Monitors
 
 
 SETTLED_CL_SPREAD = 1e-4
-"""Largest CL range over the last quarter of a run for it to count as settled:
+"""Largest CL range over the settling window for a run to count as settled:
 most RANS runs stall at round-off (9.8-10.8 orders) before ``tol``."""
 
 
-def cl_spread(cl_history: np.ndarray) -> float:
-    """CL (or any per-block history's) range over the last quarter of the
-    blocks; NaN with fewer than four samples there, so a short run is never
-    settled."""
-    tail = np.asarray(cl_history)[3 * len(cl_history) // 4:]
-    return float(tail.max() - tail.min()) if tail.size >= 4 else float("nan")
+def window_blocks(numerics, block_iters: int) -> int:
+    """Blocks in the settling window: ``numerics.settle_window`` iterations,
+    and at least four blocks."""
+    return max(4, -(-numerics.settle_window // block_iters))
+
+
+def cl_spread(cl_history: np.ndarray, window: int = 4) -> float:
+    """CL (or any per-block history's) range over its last ``window``
+    samples; NaN with fewer, so a run shorter than the window is never
+    settled. A fixed window, not a share of the run: a slow monotone drift
+    must not keep a long run open as the window grows with it."""
+    history = np.asarray(cl_history)
+    tail = history[len(history) - window:] if len(history) >= window else history[:0]
+    return float(tail.max() - tail.min()) if tail.size else float("nan")
 
 
 @dataclass(frozen=True)
@@ -124,7 +132,8 @@ class Result:
 
     @property
     def cl_spread(self) -> float:
-        return cl_spread(self.cl_history)
+        """CL range over the settling window (``window_blocks``)."""
+        return cl_spread(self.cl_history, window_blocks(self.case.numerics, self.case.block_iters))
 
     @property
     def cells(self) -> int:
@@ -176,14 +185,16 @@ class Result:
         return directory
 
 
-def settled(numerics, coefficients: np.ndarray, peak: float, last: float) -> bool:
+def settled(numerics, coefficients: np.ndarray, peak: float, last: float, block_iters: int) -> bool:
     """Whether a run's forces have settled (``coefficients`` ``(3, n_blocks)``:
-    CL, CD, CM at each block's end) on a residual at least
+    CL, CD, CM at each block's end, ``block_iters`` apart) over the last
+    ``numerics.settle_window`` iterations, on a residual at least
     ``numerics.settle_orders`` below its ``peak``."""
     if numerics.forces_tol is None or not (peak > 0.0 and last > 0.0):
         return False
+    window = window_blocks(numerics, block_iters)
     return (np.log10(peak / last) >= numerics.settle_orders
-            and all(cl_spread(h) < numerics.forces_tol for h in coefficients))
+            and all(cl_spread(h, window) < numerics.forces_tol for h in coefficients))
 
 
 def make_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
@@ -297,7 +308,7 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
         coefficients.append(last)
         log(index * case.block_iters, monitors, peak[0])
         # NaN (too few blocks) compares false: a short run never stops here.
-        return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]))
+        return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]), case.block_iters)
 
     state, history = run_to_steady(
         step, state,
@@ -310,3 +321,4 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
         history=history, cl_history=np.asarray(cl_history),
         timing=Timing.of(history, case.block_iters, grid.cells, devices=len(devices) if devices else 1),
     )
+

@@ -70,9 +70,102 @@ each choice, grouped by module.
   counts move a little (NACA 0012 300/720/1500 vs 440/880/1580 before).
   Restarts start from `summary.json` `convergence.residual_peak` (same norm
   only), so a restart can settle.
+- **What holds the DPW-5 tail (Dec 2026).** CRM WB L1 639k, restarted from
+  its 4700-step result for 500 steps with the `Bound_*` monitors and a
+  per-cell dump of the bound (removed after): in every step at the CFL cap some cell is bounded,
+  always by `nu~` (never density or pressure), ~65 cells (0.01%), median
+  factor 0.34, smallest 0.02. Two places, both in the first four cells off
+  the wall: the tip trailing edge (x 6.47-6.81, y 4.12-4.20) and the
+  wing-root trailing edge at the body (x 5.26-5.36, y 0.43-0.70, the
+  side-of-body corner flow). No cell has `nu~ < 0` (`nu~/nu_inf` ~1-4 where
+  bounded): not an SA-neg matter. The residual stays at 5.15 orders.
+
+- **A per-cell CFL does not cure the DPW-5 tail (Dec 2026).**
+  `implicit.local_cfl` cuts a bounded cell's CFL by `cfl_cutback` and grows
+  it back by `cfl_growth`, so the linear solve knows the small step. DPW-5
+  L1 restart, 500 steps: bounded cells halve (median 65 -> 32 per step) but
+  every step at the cap still has one, and the residual stays at 5.12-5.15
+  orders. SuperWing 0 L1 cold: the CFL reaches its cap at ~140 instead of
+  238, the residual then tracks the default (1.6e-7 vs 1.7e-7 at 620).
+  Neutral; removed (Dec 2026).
+- **Second-order Jacobians in the tail: the linear solve is the limit (Dec
+  2026).** From freestream, GMRES as stated, `line_j` throughout; orders
+  from the peak (the frozen-limiter rows: the second-order Jacobian with the
+  limiter's coefficients held fixed, and Newton on the residual with them
+  frozen and refrozen every 100 or 20 steps; both removed):
+
+  | | NACA 0012 SA 10 deg 113x33, van Albada, 1200 steps | same, minmod | RAE 2822 case 6, van Albada, 2000 steps |
+  |---|---|---|---|
+  | first order (defect correction), 10x2 | 3.86 | 3.70 | 11.55 |
+  | exact, 10x2 | 6.56 | 6.57 | 8.91 |
+  | exact, 30 / 1e-3 | 7.25 | 7.29 | 5.34 (GMRES fails, CL off 1.4e-4) |
+  | frozen-limiter Jacobian, 30 / 1e-3 | 4.85 | 3.56 | 4.08 |
+  | frozen residual, refreeze 100 | 3.90 | 3.42 | 3.30 |
+  | frozen residual, refreeze 20 | 4.54 | 3.39 | 3.50 |
+
+  With `van_albada_smooth` (no switch anywhere) defect correction still
+  stalls on the NACA case (3.73) and RAE (5.40), and exact 10x2 gives 6.80
+  and 9.19: the defect-correction stall there is the J1/J2 gap, not limiter
+  switching. Every second-order operator is solved badly: GMRES reduces its
+  residual by 0.3-0.8 (defect correction: ~0.01), the first-order line
+  preconditioner being too far from J2. The frozen-limiter Jacobian of the
+  true residual stalls where the limiter is active (4.85 with GMRES at
+  9e-4): its Newton direction misses the limiter's switching.
+- **Krylov-accelerated defect correction: tried, removed (Dec 2026).**
+  Flexible GMRES (Saad 1993) on the second-order system, each iteration
+  preconditioned by the defect-correction solve, the outer rows weighted by
+  1/sqrt(V) and per equation by 1/its norm (unweighted, one far-field nu~
+  cell or the nu~ equation was all the minimization saw, and it returned
+  null updates). In 2D it cures the stall: NACA 0012 113x33 10.3-12.2
+  orders in 1200 steps against 3.7-3.9; RAE 2822 10 orders at 379-580
+  steps against 1630, same wall time; forces to 8 digits. A switch from
+  defect correction once it slowed at the CFL cap cost nothing where it
+  never fired (RAE 2822, SuperWing L1). In 3D it gave a deeper residual
+  but not faster forces: DPW-5 L1 from freestream with the switch settled
+  at 5733 s against 4317 (1.3e-8 against a 6e-7 plateau), CL within 1e-4
+  at the same time (3252 s against 3373); SuperWing L1 always accelerated
+  was behind (4.9 orders in 1768 s against 5.65 in 643). 4.7 s/step
+  against 1.04. Removed as not useful for settled forces; the 2D gain was
+  where defect correction stalls only after the forces have settled.
+- **What limits the time to settled forces in 3D (Dec 2026).** Not the
+  linear solve. SuperWing L1 (GMRES reduction 0.77 at CFL 1000 with
+  line_j): `krylov_subspace` 30 brings it to 0.06 and settles in 700 steps
+  instead of 960, but at 2.8 s/step against 0.8, 2075 s against 874.
+  DPW-5 L1 at `cfl_max` 1e4 (with the cut below): CL within 1e-4 at 3785 s
+  against 3373 s at 1000, settled at 4460 steps; ten times the CFL bought
+  nothing, the flow's own transient is what takes the steps. A linear
+  multigrid preconditioner (line_j-smoothed V-cycle on the sequencing grids,
+  coarse operator the rediscretized first-order residual: consistent with
+  the Galerkin product to 0.2 %) did not beat line_j alone on NACA 0012
+  113x33 at CFL 1e3-1e5 and was removed. Grid sequencing, which runs the
+  transient on the coarse grids, is what helps: DPW-5 L1 with
+  `grid_sequencing` 3 (1248, 9984, 79872 cells, 284 s together) reaches CL
+  within 1e-3 at 612 s (1701), within 1e-4 at 2166 s (3373), settled at
+  3097 s (4317), CL 0.503667 against 0.503680. SuperWing L1 allows one
+  level (45 spanwise cells below): 471 s against 545 to CL within 1e-4,
+  settled at 893 s against 874-911. Of the four 3D histories, SuperWing L1
+  and L0 converge steadily (3 and 1 orders per 1000 steps at the end), CRM
+  450k slowly and not monotonically (1.6 per 1000, from 4.3 back to 3.5
+  orders), DPW-5 L1 stalls at 5.15 orders; in all four the forces settle
+  first.
+- **A step that barely solves its system cuts the CFL (Dec 2026)**, any
+  Jacobian: linear reduction 0.9 or above. With `cfl_max` 1e4 defect
+  correction on DPW-5 L1 reached CFL 6040, where line_j-preconditioned
+  GMRES reduced 0.94, then 0.999999: accepted (below 1), so the CFL was
+  held, and the run took null steps from step 350 on (CL frozen). The
+  baselines never reach 0.9 (DPW-5 L1 0.32, SuperWing 0.86, CRM 0.88):
+  unchanged there; RAE 2822 and NACA 0012 identical within a few steps.
 
 ## solvers/driver.py
 
+- **Forces judged over a fixed window (Dec 2026)**, `settle_window` 500
+  iterations, not the last quarter of the run. Replayed on recorded
+  histories: DPW-5 L1 stops at 4020 instead of 4700 (CL within 1.6e-5),
+  CRM 450k 2620 (2840), SuperWing L0 2240 (2320). CL was not settled at
+  2500 on DPW L1, as had been read: its spread over 500 steps was 8e-4
+  there and halved every ~500 steps, the slow tail itself. Short runs are
+  judged more strictly: the 620-step SuperWing L1 and 1020-step M6 runs had
+  stopped on a 155-255-step quarter; they now need 500 flat steps.
 - **Force-based stopping is the default** (`convergence.forces_tol` 1e-4,
   the gallery's settledness bar, applied to CL, CD and CM). On the M6 1.08M
   level from freestream it stops at 2540 steps with the forces within 3e-6 of

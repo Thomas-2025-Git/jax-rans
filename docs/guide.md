@@ -119,7 +119,7 @@ At the first of:
 | exit | meaning |
 |---|---|
 | `converged` | the density residual fell by a factor `convergence.tol` (default 1e-12) from its peak |
-| `settled` | CL, CD and CM each varied by less than `convergence.forces_tol` (1e-4) over the last quarter of the run, and the residual is at least `convergence.settle_orders` (2) orders below its peak |
+| `settled` | CL, CD and CM each varied by less than `convergence.forces_tol` (1e-4) over the last `convergence.settle_window` (500) iterations, and the residual is at least `convergence.settle_orders` (2) orders below its peak |
 | `max_iters` | `convergence.max_iters` reached |
 | `stalled` | a whole block of iterations changed nothing (every step rejected) |
 | `non_finite` | the solution blew up |

@@ -206,8 +206,9 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
         Key("settle_orders", "number", _N.settle_orders, "least drop of the residual from its peak, orders of "
             "magnitude, for `forces_tol` to stop a run as settled"),
         Key("forces_tol", "number|null", _N.forces_tol, "stop once CL, CD and CM each vary by less than "
-            "this over the last quarter of the iterations (at least four blocks there); null: run to `tol` "
-            "or `max_iters`"),
+            "this over the last `settle_window` iterations; null: run to `tol` or `max_iters`"),
+        Key("settle_window", "integer", _N.settle_window, "iterations over which `forces_tol` judges the "
+            "forces (at least four blocks; before Dec 2026: the last quarter of the run)"),
         Key("grid_sequencing", "integer", 0, "solve first on this many coarser grids, each the next with "
             "every other node (cell counts, patch and interface limits must stay even), each to settled "
             "forces or `max_iters`, and start the next from it; 0: the grid only"),

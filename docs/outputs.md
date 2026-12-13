@@ -156,8 +156,15 @@ airfoil: slat 0, main 1, flap 2).
 | `Linear_Reduction` | how far the linear solve reduced its residual (implicit solver; smaller is better) |
 | `Relaxation` | the fraction of the Newton update taken (1 is a full step) |
 | `CL`, `CD`, `CM` | force coefficients after the iteration |
+| `Res_Max_<equation>`, `Res_Max_<equation>_X/Y/Z` | the largest residual rate of each other equation (momentum, energy, `NuTilde`), and where |
+| `Bound_Share` | implicit, `relaxation: cell`: the share of cells whose update was bounded by `max_relative_update` |
+| `Bound_X/Y/Z` | the centre of the cell with the smallest factor (`Relaxation`); empty when no cell was bounded |
+| `Bound_Var` | the quantity that set that factor: 0 density, 1 pressure, 2 `nu~`; -1 when no cell was bounded |
 
 `Res_Density` is the residual that decides convergence (`convergence.tol`).
+
+A run whose residual stops falling while `Bound_Share` stays above zero is
+held back by a few cells: `Bound_X/Y/Z` and `Bound_Var` say which and why.
 
 ## `summary.json`
 

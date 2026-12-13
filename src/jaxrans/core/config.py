@@ -113,9 +113,9 @@ SOLVERS: tuple[str, ...] = ("explicit", "implicit")
 class NumericsConfig:
     """Discretization and stepping (``docs/case_reference.md``). ``tol`` is relative
     to the residual's running peak; ``forces_tol`` the largest spread of CL, CD
-    and CM over the last quarter of a run for it to stop as settled (``None``:
-    never), once the residual has also fallen ``settle_orders`` orders of
-    magnitude from its peak (forces frozen on an unconverged field are not an
+    and CM over the last ``settle_window`` iterations (at least four blocks)
+    for a run to stop as settled (``None``: never), once the residual has also
+    fallen ``settle_orders`` orders of magnitude from its peak (forces frozen on an unconverged field are not an
     answer); ``far_field`` keys ``numerics.boundary.FAR_FIELDS``."""
 
     flux: str = "hllc"
@@ -125,6 +125,7 @@ class NumericsConfig:
     tol: float = 1.0e-12
     forces_tol: float | None = 1.0e-4
     settle_orders: float = 2.0
+    settle_window: int = 500
     n_ghost: int = 2
     solver: str = "explicit"
     far_field: str = "characteristic"
@@ -139,6 +140,8 @@ class NumericsConfig:
             raise ValueError(f"tol must lie in (0, 1), got {self.tol}")
         if self.forces_tol is not None and not self.forces_tol > 0.0:
             raise ValueError(f"forces_tol must be positive or null, got {self.forces_tol}")
+        if self.settle_window < 1:
+            raise ValueError(f"settle_window must be >= 1, got {self.settle_window}")
         if self.n_ghost < 2:
             raise ValueError(
                 f"n_ghost must be >= 2 for MUSCL reconstruction, got {self.n_ghost}"

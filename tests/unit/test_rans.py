@@ -217,7 +217,7 @@ def test_cell_relaxation_bounds_only_the_cells_that_need_it() -> None:
     """One cell with a wild update: per-cell relaxation bounds it to the
     fraction and leaves every other cell's update whole (the global factor
     would shrink them all), and reports the share of bounded cells."""
-    from jaxrans.solvers.implicit import change_ratio, relax, relax_cells
+    from jaxrans.solvers.implicit import change_ratio, change_ratios, relax, relax_cells
 
     grid, fl = o_grid(), flow()
     op = make_residual(atlas_of(grid, 2, True), fl, NumericsConfig(limiter="none"))
@@ -226,7 +226,7 @@ def test_cell_relaxation_bounds_only_the_cells_that_need_it() -> None:
     dU = 1e-3 * jnp.abs(U)                                   # small everywhere: 0.1% changes
     cell = tuple(int(i) for i in np.argwhere(np.asarray(interior))[len(np.argwhere(np.asarray(interior))) // 2])
     dU = dU.at[(slice(None),) + cell].set(3.0 * jnp.abs(U[(slice(None),) + cell]))   # one wild cell
-    per_cell, smallest, bounded = relax_cells(dU, U, fl.gamma, 0.2, interior)
+    per_cell, smallest, bounded, where, variable = relax_cells(dU, U, fl.gamma, 0.2, interior)
     ratio = np.asarray(change_ratio(per_cell, U, fl.gamma))
     assert ratio[cell] <= 0.2 + 1e-12
     others = np.asarray(interior).copy()
@@ -234,7 +234,11 @@ def test_cell_relaxation_bounds_only_the_cells_that_need_it() -> None:
     assert np.array_equal(np.asarray(per_cell)[:, others], np.asarray(dU)[:, others])
     assert 0.0 < float(smallest) < 1.0
     assert float(bounded) == 1.0 / int(np.sum(np.asarray(interior)))
+    assert int(where) == int(np.ravel_multi_index(cell, np.shape(interior)))      # where, and why
+    expected = int(np.argmax(np.asarray(change_ratios(dU, U, fl.gamma))[(slice(None),) + cell]))
+    assert int(variable) == expected
     _, omega = relax(dU, U, fl.gamma, 0.2)                   # the global factor: everyone shrinks
     assert float(omega) == float(smallest)
-    whole, one, none = relax_cells(dU, U, fl.gamma, None, interior)
-    assert whole is dU and float(one) == 1.0 and float(none) == 0.0
+    whole, one, none, _, nothing = relax_cells(dU, U, fl.gamma, None, interior)
+    assert whole is dU and float(one) == 1.0 and float(none) == 0.0 and int(nothing) == -1
+

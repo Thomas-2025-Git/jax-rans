@@ -11,8 +11,14 @@ nondimensional; ``Res_Max`` the largest density rate ``|R / V|``, at the cell
 centre ``Res_Max_X/Y[/Z]``):
 
     Iteration, Level, Time_s, Res_<equation> ..., Res_Max, Res_Max_X, Res_Max_Y[, Res_Max_Z],
-    CFL, Linear_Reduction, Relaxation, CL, CD, CM
+    CFL, Linear_Reduction, Relaxation, CL, CD, CM,
+    Res_Max_<equation>, Res_Max_<equation>_X/Y[/Z] ... (every equation but density),
+    Bound_Share, Bound_X, Bound_Y[, Bound_Z], Bound_Var
 
+``Bound_*`` (implicit, ``relaxation: cell``): the share of interior cells
+whose update was bounded, the centre of the cell with the smallest factor
+(``Relaxation``) and the quantity that set it, ``Bound_Var`` (0 density, 1
+pressure, 2 nu~; -1 and no location when no cell was bounded).
 ``Level`` is the grid-sequencing level (0: the case's grid; ``k``: ``2^k``
 times coarser), ``Iteration`` counts on across levels, ``Time_s`` is
 interpolated inside a block (the device runs a block without stopping).
@@ -37,9 +43,12 @@ def equation_names(nvar: int, components: int) -> tuple[str, ...]:
 
 
 def history_columns(equations: tuple[str, ...], dim: int) -> tuple[str, ...]:
+    axes = "XYZ"[:dim]
     return (("Iteration", "Level", "Time_s") + tuple(f"Res_{e}" for e in equations)
-            + ("Res_Max",) + tuple(f"Res_Max_{c}" for c in "XYZ"[:dim])
-            + ("CFL", "Linear_Reduction", "Relaxation", "CL", "CD", "CM"))
+            + ("Res_Max",) + tuple(f"Res_Max_{c}" for c in axes)
+            + ("CFL", "Linear_Reduction", "Relaxation", "CL", "CD", "CM")
+            + tuple(name for e in equations[1:] for name in (f"Res_Max_{e}",) + tuple(f"Res_Max_{e}_{c}" for c in axes))
+            + ("Bound_Share",) + tuple(f"Bound_{c}" for c in axes) + ("Bound_Var",))
 
 
 def history_rows(first: int, level: int, times: np.ndarray, monitors: Monitors,
@@ -49,15 +58,22 @@ def history_rows(first: int, level: int, times: np.ndarray, monitors: Monitors,
     centres for the location of the largest residual."""
     n = np.asarray(monitors.residual).shape[0]
     where = centres[:, np.asarray(monitors.max_cell, dtype=np.int64)].T
+    largest = np.asarray(monitors.equation_max).reshape(n, -1)[:, 1:]
+    cells = np.asarray(monitors.equation_cell, dtype=np.int64).reshape(n, -1)[:, 1:]
+    per_equation = [np.column_stack([largest[:, k], centres[:, cells[:, k]].T]) for k in range(cells.shape[1])]
+    variable = np.asarray(monitors.bound_variable).reshape(n)
+    bound_at = np.where((variable >= 0)[:, None],
+                        centres[:, np.asarray(monitors.bound_cell, dtype=np.int64).reshape(n)].T, np.nan)
     columns = [np.arange(first + 1, first + n + 1), np.full(n, level), times,
                np.asarray(monitors.equations).reshape(n, -1), np.asarray(monitors.max_residual), where,
-               *(np.asarray(getattr(monitors, k)) for k in ("cfl", "linear", "relaxation", "cl", "cd", "cm"))]
+               *(np.asarray(getattr(monitors, k)) for k in ("cfl", "linear", "relaxation", "cl", "cd", "cm")),
+               *per_equation, np.asarray(monitors.bound_share), bound_at, variable]
     return np.column_stack([np.asarray(c, dtype=np.float64).reshape(n, -1) for c in columns])
 
 
 def write_history_csv(path: Path, columns: tuple[str, ...], rows: np.ndarray, append: bool = False) -> None:
     """Rows as CSV, the header first unless ``append``."""
-    integer = {"Iteration", "Level"}
+    integer = {"Iteration", "Level", "Bound_Var"}
     formats = ["%d" if c in integer else "%.10e" for c in columns]
     with open(path, "a" if append else "w") as f:
         if not append:
