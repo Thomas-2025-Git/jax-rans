@@ -68,6 +68,19 @@ few orders: prefer `van_albada` with a boundary layer.
   4317, CL within 1e-3 of its final value after 612 s instead of 1701,
   same forces. A larger `krylov_subspace` or `cfl_max` does not help there:
   the steps are the flow's transient, not the linear solve.
+- **3D, fine grids: `"implicit": {"local_cfl": true}`.** A cell whose update
+  hits `max_relative_update` gets its own, smaller CFL, grown back once it
+  behaves; the rest of the grid keeps the global one. Without it, a few
+  cells where the linear solve is poor at high CFL can drift, 20 % a step,
+  into a state that is positive but meaningless, and then hold the whole
+  run. SuperWing 0 L0 (4.1M cells, M 0.767, 2.3 degrees), from the
+  freestream: without it the CFL never passed 350 and collapsed to 0.5 at
+  step 1200 (2.2 orders, `stalled`; tip trailing edge, pressure 1e-10 in
+  one cell); with it the CFL reached its cap at step 840 and the run settled
+  in 2160 steps (7390 s on 2 A100s), 5.96 orders down, CL -0.245279 against
+  -0.245277 from a run with `grid_sequencing` 2. A near-identical
+  per-cell CFL did nothing on runs that already converge (DPW-5 tail,
+  SuperWing L1): it prevents a collapse, it does not speed up a healthy run.
 - `"implicit": {"krylov_subspace": 30, "krylov_restarts": 3}` makes each
   iteration 2 to 3 times more expensive. It paid off only on transonic
   polars past about 4 degrees (RAE 2822: every angle to 7 degrees settled,
@@ -141,6 +154,7 @@ settle with any setting, and its lift depended on the settings.)
 | largest residual at the trailing edge | trailing edge poorly resolved, or a bad cell there | check `Growth` and `AspectRatio` there in `grid.cgns`; more `cells_wake`, smaller `trailing_edge_spacing` |
 | `stalled` | every step rejected: the state left the physical range | `"implicit": {"max_relative_update": 0.2, "cfl": 5}` |
 | CFL stuck low, `Relaxation` small every step (`history.csv`) | a few cells limit the step | keep `"relaxation": "cell"` (the default); `global` makes the worst cell set every cell's step |
+| CFL climbs, then falls to its floor and stays; `Bound_Share` above 0.001 and `Res_Max_X/Y/Z` at one spot (`history.csv`) | a few cells drift into a meaningless state at the global CFL (3D: tip trailing edges) | `"implicit": {"local_cfl": true}` |
 | `non_finite` | the solution blew up | as above; check the grid for folded or very skewed cells |
 | CFL stays low, `Linear_Reduction` near 1 (`history.csv`) | the linear solve does not converge | `"implicit": {"krylov_subspace": 30, "krylov_restarts": 3}` |
 | transonic points at high incidence hit `max_iters` | linear solve too weak | as above |

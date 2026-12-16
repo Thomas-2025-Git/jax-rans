@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **A per-cell CFL, `implicit.local_cfl` (off by default).** A cell whose
+  update hits `max_relative_update` gets its own CFL, cut by `cfl_cutback`
+  and grown back by `cfl_growth`; the rest of the grid keeps the global one.
+  It stops a few cells, where the linear solve is poor at high CFL, from
+  drifting a step at a time into a state that is positive but meaningless
+  and then holding the whole run. SuperWing 0 L0 (4.1M cells, M 0.77,
+  2.3 deg) from the freestream: collapsed and stalled at 2.2 orders without
+  it, settled with it (5.96 orders, CL within 2e-6 of a grid-sequenced run);
+  with grid sequencing too, 21 % faster. Cases that already converged:
+  same forces, the same number of steps or fewer. Set in the ONERA M6
+  example; recommended for fine 3D grids (good-practice).
+- **README front figure: the NASA CRM wing-body (DPW-5)**, wall pressure
+  with streamlines; `scripts/plot_readme_dpw.py` draws it, and the
+  skin-friction magnitude, from a half-model result.
 - **A step whose linear solve barely reduced anything cuts the CFL**
   (reduction 0.9 or above), with every Jacobian. Before, such a step was
   accepted and the CFL held: DPW-5 L1 at `cfl_max` 1e4 took null steps

@@ -80,14 +80,35 @@ each choice, grouped by module.
   side-of-body corner flow). No cell has `nu~ < 0` (`nu~/nu_inf` ~1-4 where
   bounded): not an SA-neg matter. The residual stays at 5.15 orders.
 
-- **A per-cell CFL does not cure the DPW-5 tail (Dec 2026).**
-  `implicit.local_cfl` cuts a bounded cell's CFL by `cfl_cutback` and grows
-  it back by `cfl_growth`, so the linear solve knows the small step. DPW-5
-  L1 restart, 500 steps: bounded cells halve (median 65 -> 32 per step) but
-  every step at the cap still has one, and the residual stays at 5.12-5.15
-  orders. SuperWing 0 L1 cold: the CFL reaches its cap at ~140 instead of
-  238, the residual then tracks the default (1.6e-7 vs 1.7e-7 at 620).
-  Neutral; removed (Dec 2026).
+- **A per-cell CFL does not cure the DPW-5 tail (Dec 2026).** A first
+  `local_cfl` (a bounded cell's CFL cut by `cfl_cutback`, grown back by
+  `cfl_growth`): DPW-5 L1 restart, 500 steps: bounded cells halve (median
+  65 -> 32 per step) but every step at the cap still has one, and the
+  residual stays at 5.12-5.15 orders. SuperWing 0 L1 cold: the CFL reaches
+  its cap at ~140 instead of 238, the residual then tracks the default
+  (1.6e-7 vs 1.7e-7 at 620). Neutral on the tail; removed then, back for
+  the collapse below.
+- **What collapses a fine 3D run, and the per-cell CFL that stops it (Dec
+  2026).** SuperWing 0 L0 (4.12M cells, M 0.767, 2.27 deg), from the
+  freestream: the CFL never passed ~350 and fell to 0.5 at step 1200,
+  `stalled` at 2.2 orders. In the stalled field a cluster of cells in a
+  tip-cap block at the tip trailing edge (one block, two cells across, from
+  the wall out ~25 layers) held pressure down to 1e-10, density 0.08 to 15
+  between neighbours and nu~/nu_inf alternating +560/-535; the rest of the
+  field was converged. The cells are sound (angles 58-65 deg, growth
+  1.1-1.2); the Jacobian is not singular there (its nu~ diagonal positive,
+  within 10 % of the preconditioner's). Taking the SA production out of the
+  Jacobian made it collapse sooner (step 600). One Newton step from the
+  stalled field: at CFL 294 the requested relative changes there reach
+  1e11, at CFL 0.5 they are sensible. So the per-cell bound (`relaxation:
+  cell`) lets a cell whose solve is poor drift 20 % a step into a state that
+  is positive but meaningless; it then holds the residual, the CFL is cut
+  and SER cannot raise it again. `local_cfl` gives such a cell its own small
+  step, where its solve is accurate: the same case settled in 2160 steps
+  (5.96 orders, CL -0.245279 vs -0.245277 with `grid_sequencing` 2); with
+  sequencing as well, 1080 steps on L0 instead of 1600 (5040 s vs 6400 s).
+  At 6.84 deg (no collapse): 2020 steps vs 2220, the same forces. Kept, off
+  by default.
 - **Second-order Jacobians in the tail: the linear solve is the limit (Dec
   2026).** From freestream, GMRES as stated, `line_j` throughout; orders
   from the peak (the frozen-limiter rows: the second-order Jacobian with the

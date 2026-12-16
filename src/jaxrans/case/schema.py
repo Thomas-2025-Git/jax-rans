@@ -199,6 +199,8 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
         Key("relaxation", "string", _I.relaxation, "how `max_relative_update` bounds a step: `cell`, each cell "
             "by its own factor, the CFL still growing while at most 0.1% of the cells are bounded; `global`, "
             "every cell by the worst cell's factor (before Dec 2026)", choices=RELAXATIONS),
+        Key("local_cfl", "boolean", _I.local_cfl, "a cell whose update is bounded gets its own CFL, cut by "
+            "`cfl_cutback` and grown back by `cfl_growth` (needs `relaxation: cell`)"),
     ),
     "convergence": (
         Key("max_iters", "integer", _N.max_iters, "iteration ceiling"),

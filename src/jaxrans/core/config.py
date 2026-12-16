@@ -183,8 +183,11 @@ class ImplicitConfig:
     krylov_success: float = 0.5
     max_relative_update: float | None = None
     relaxation: str = "cell"
+    local_cfl: bool = False
 
     def __post_init__(self) -> None:
+        if self.local_cfl and (self.relaxation != "cell" or self.max_relative_update is None):
+            raise ValueError("local_cfl needs relaxation 'cell' and a max_relative_update")
         if self.relaxation not in RELAXATIONS:
             raise ValueError(f"relaxation must be one of {RELAXATIONS}, got {self.relaxation!r}")
         if not self.cfl > 0.0:

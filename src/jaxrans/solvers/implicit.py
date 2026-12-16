@@ -34,27 +34,36 @@ from .preconditioners import get_preconditioner
 
 
 class ImplicitState(NamedTuple):
-    """``U (nvar, *canvas shape)``, the CFL and the previous ``|R|``: traced, so the ramp needs no recompilation."""
+    """``U (nvar, *canvas shape)``, the CFL and the previous ``|R|``: traced, so the ramp needs no recompilation.
+    ``local (1, *canvas shape)``: each cell's factor on the CFL (``ImplicitConfig.local_cfl``; ones otherwise),
+    shaped like a row of ``U`` so a split over devices cuts it the same way."""
 
     U: Array
     cfl: Array
     residual_norm: Array
+    local: Array
 
 
 def initial_state(
     operator: ResidualOperator, config: ImplicitConfig, dtype=jnp.float64
 ) -> ImplicitState:
     """The explicit path's freestream start, at the starting CFL."""
+    U = explicit.initial_state(operator, dtype=dtype).U
     return ImplicitState(
-        U=explicit.initial_state(operator, dtype=dtype).U,
+        U=U,
         cfl=jnp.asarray(config.cfl, dtype=dtype),
         residual_norm=jnp.asarray(jnp.inf, dtype=dtype),
+        local=jnp.ones((1,) + U.shape[1:], dtype=dtype),
     )
 
 
 LINEAR_HOLD = 0.9
 """A step holds the CFL only below this linear reduction; above it (still
 accepted below 1) the CFL is cut."""
+
+
+LOCAL_MIN = 1e-4
+"""``local_cfl``: the smallest factor a cell's CFL may be cut to."""
 
 
 CELL_SHARE = 1e-3
@@ -124,6 +133,13 @@ def relax_cells(dU: Array, U: Array, gamma: float, fraction: float | None, inter
             variable.ravel()[cell])
 
 
+def local_factors(local: Array, held: Array, cutback: float, growth: float) -> Array:
+    """``local_cfl``: each cell's next factor on the CFL. A cell whose update
+    was bounded (``held``) has its factor divided by ``cutback``, every other
+    cell's grows by ``growth`` back towards 1; never below ``LOCAL_MIN``."""
+    return jnp.maximum(jnp.where(held, local / cutback, jnp.minimum(local * growth, 1.0)), LOCAL_MIN)
+
+
 def make_newton_step(
     operator: ResidualOperator,
     config: ImplicitConfig = ImplicitConfig(),
@@ -141,9 +157,14 @@ def make_newton_step(
     exact_jacobian = jacobian_operator is None
     jacobian_source = operator if exact_jacobian else jacobian_operator
     per_cell = config.relaxation == "cell"
+    local_cfl = config.local_cfl
 
     def step(state: ImplicitState) -> tuple[ImplicitState, Array]:
         U, cfl = state.U, state.cfl
+        # Each cell's own CFL (local_cfl): a cell held back by the update
+        # bound marches at a smaller pseudo-time step, where its linear
+        # solve is accurate, instead of drifting at the bound.
+        cell_cfl = cfl * state.local[0] if local_cfl else cfl
 
         # One linearization serves the whole Krylov solve; the branch is
         # resolved at trace time, not in the loop.
@@ -155,7 +176,7 @@ def make_newton_step(
         norm = operator.norm(residual)
 
         lambdas = operator.wave_speeds(U)
-        volume_over_dt = cell_wave_speed_sum(lambdas) / cfl
+        volume_over_dt = cell_wave_speed_sum(lambdas) / cell_cfl
 
         def matvec(dU: Array) -> Array:
             """Action of ``V/dt I + dR/dU``."""
@@ -166,7 +187,7 @@ def make_newton_step(
         dU, action = gmres_right(
             matvec,
             -residual,
-            prepare_preconditioner(U, lambdas, cfl),
+            prepare_preconditioner(U, lambdas, cell_cfl),
             restart=config.krylov_subspace,
             maxiter=config.krylov_restarts,
             tol=config.krylov_tol,
@@ -176,7 +197,12 @@ def make_newton_step(
 
         # Bound how far an accepted step may go (ImplicitConfig.max_relative_update).
         bound = None
+        local_next = state.local
         if per_cell:
+            if local_cfl:
+                held = (change_ratio(dU, U, gamma, operator.components) > config.max_relative_update) \
+                    & operator.atlas.interior
+                local_next = local_factors(state.local, held, config.cfl_cutback, config.cfl_growth)
             # Each cell its own factor. The linear solve is judged unscaled (how
             # well GMRES solved the system); the CFL may still grow while only a
             # few cells are bounded (CELL_SHARE).
@@ -224,6 +250,7 @@ def make_newton_step(
             U=jnp.where(accept, candidate, U),
             cfl=jnp.clip(cfl_next, config.cfl_min, config.cfl_max),
             residual_norm=jnp.where(accept, norm, state.residual_norm),
+            local=jnp.where(accept, local_next, state.local),
         )
         if not monitors:
             return new_state, norm
