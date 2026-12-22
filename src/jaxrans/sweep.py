@@ -293,7 +293,7 @@ def run_sweep(case: Case, chains: Sequence[Sequence[Point]], grid: Atlas | None 
             peak = np.max(np.where(np.isfinite(history), history, 0.0))
             r.log((len(r.residuals) - 1) * block_iters, Monitors(*(m[:, s] for m in out)), float(peak))
             coefficients_so_far = np.asarray(r.coefficients)
-            forces_settled = settled(numerics, coefficients_so_far.T, float(peak), float(column[-1]))
+            forces_settled = settled(numerics, coefficients_so_far.T, float(peak), float(column[-1]), block_iters)
             reason = (ExitReason.NON_FINITE if not (np.all(np.isfinite(column)) and finite[s])
                       else ExitReason.CONVERGED if peak > 0 and column[-1] <= numerics.tol * peak
                       else ExitReason.STALLED if len(column) > 1 and np.all(column == column[0])

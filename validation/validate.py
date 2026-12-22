@@ -9,7 +9,7 @@ by the solver as any other) plus a ``reference.json``, read only here:
                           into case.json, coarsest first
     reference             sourced CL / CD (and optionally Cf at one station),
                           the spread between sources, tolerances, citations
-    settled_cl_spread     largest CL range over the last quarter of blocks
+    settled_cl_spread     largest CL range over the settling window
                           that counts as settled
 
 Examples:

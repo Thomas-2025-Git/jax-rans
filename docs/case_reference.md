@@ -125,6 +125,8 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `krylov_restarts` | integer | `2` | GMRES restarts |
 | `krylov_success` | number | `0.5` | linear residual reduction for the CFL to grow |
 | `max_relative_update` | number or null | `null` | bound on a step's relative change of density, pressure and nu~ (0.2 for SA at incidence) |
+| `relaxation` | string | `cell` | how `max_relative_update` bounds a step: `cell`, each cell by its own factor, the CFL still growing while at most 0.1% of the cells are bounded; `global`, every cell by the worst cell's factor (before Dec 2026); one of `global`, `cell` |
+| `local_cfl` | boolean | `False` | a cell whose update is bounded gets its own CFL, cut by `cfl_cutback` and grown back by `cfl_growth` (needs `relaxation: cell`) |
 
 ### `convergence`
 
@@ -133,6 +135,7 @@ One entry per patch of the grid, `"<patch>": {"type": ..., "model": ...}`; a pat
 | `max_iters` | integer | `40000` | iteration ceiling |
 | `tol` | number | `1e-12` | residual drop from its running peak |
 | `settle_orders` | number | `2.0` | least drop of the residual from its peak, orders of magnitude, for `forces_tol` to stop a run as settled |
-| `forces_tol` | number or null | `0.0001` | stop once CL, CD and CM each vary by less than this over the last quarter of the iterations (at least four blocks there); null: run to `tol` or `max_iters` |
+| `forces_tol` | number or null | `0.0001` | stop once CL, CD and CM each vary by less than this over the last `settle_window` iterations; null: run to `tol` or `max_iters` |
+| `settle_window` | integer | `500` | iterations over which `forces_tol` judges the forces (at least four blocks; before Dec 2026: the last quarter of the run) |
 | `grid_sequencing` | integer | `0` | solve first on this many coarser grids, each the next with every other node (cell counts, patch and interface limits must stay even), each to settled forces or `max_iters`, and start the next from it; 0: the grid only |
 | `block_iters` | integer | 200 explicit, 20 implicit | iterations per device call; forces are monitored at this interval |

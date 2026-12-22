@@ -61,7 +61,10 @@ def judged(cl_history):
 
 
 def test_a_short_run_never_counts_as_settled() -> None:
+    """The case's window: 500 iterations in blocks of 20, 25 samples."""
     assert not judged([1.091, 1.091]).settled
-    assert judged([1.091] * 16).settled
-    assert not judged([1.091] * 12 + [1.091, 1.1, 1.091, 1.1]).settled
-    assert judged([1.091] * 16).failures() == []
+    assert not judged([1.091] * 24).settled
+    assert judged([1.091] * 25).settled
+    assert not judged([1.091] * 21 + [1.091, 1.1, 1.091, 1.1]).settled
+    assert judged([1.1] + [1.091] * 25).settled                         # a jump before the window
+    assert judged([1.091] * 25).failures() == []

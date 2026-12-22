@@ -38,16 +38,24 @@ from .solvers.monitors import Monitors
 
 
 SETTLED_CL_SPREAD = 1e-4
-"""Largest CL range over the last quarter of a run for it to count as settled:
+"""Largest CL range over the settling window for a run to count as settled:
 most RANS runs stall at round-off (9.8-10.8 orders) before ``tol``."""
 
 
-def cl_spread(cl_history: np.ndarray) -> float:
-    """CL (or any per-block history's) range over the last quarter of the
-    blocks; NaN with fewer than four samples there, so a short run is never
-    settled."""
-    tail = np.asarray(cl_history)[3 * len(cl_history) // 4:]
-    return float(tail.max() - tail.min()) if tail.size >= 4 else float("nan")
+def window_blocks(numerics, block_iters: int) -> int:
+    """Blocks in the settling window: ``numerics.settle_window`` iterations,
+    and at least four blocks."""
+    return max(4, -(-numerics.settle_window // block_iters))
+
+
+def cl_spread(cl_history: np.ndarray, window: int = 4) -> float:
+    """CL (or any per-block history's) range over its last ``window``
+    samples; NaN with fewer, so a run shorter than the window is never
+    settled. A fixed window, not a share of the run: a slow monotone drift
+    must not keep a long run open as the window grows with it."""
+    history = np.asarray(cl_history)
+    tail = history[len(history) - window:] if len(history) >= window else history[:0]
+    return float(tail.max() - tail.min()) if tail.size else float("nan")
 
 
 @dataclass(frozen=True)
@@ -124,7 +132,8 @@ class Result:
 
     @property
     def cl_spread(self) -> float:
-        return cl_spread(self.cl_history)
+        """CL range over the settling window (``window_blocks``)."""
+        return cl_spread(self.cl_history, window_blocks(self.case.numerics, self.case.block_iters))
 
     @property
     def cells(self) -> int:
@@ -162,6 +171,7 @@ class Result:
                        "bodies": [dict(zip(("cl", "cd", "cm"), b)) for b in self.forces.bodies]},
             "convergence": {"exit_reason": self.history.reason, "iterations": self.history.n_iters,
                             "orders_dropped": self.history.orders_dropped, "cl_spread": self.cl_spread,
+                            "residual_peak": self.history.peak, "residual_norm": RESIDUAL_NORM,
                             **({"grid_sequencing": list(self.levels)} if self.levels else {})},
             "timing": self.timing.record(),
             "grid": {"source": case.grid_spec.describe(case.directory), "cells": self.cells,
@@ -175,14 +185,16 @@ class Result:
         return directory
 
 
-def settled(numerics, coefficients: np.ndarray, peak: float, last: float) -> bool:
+def settled(numerics, coefficients: np.ndarray, peak: float, last: float, block_iters: int) -> bool:
     """Whether a run's forces have settled (``coefficients`` ``(3, n_blocks)``:
-    CL, CD, CM at each block's end) on a residual at least
+    CL, CD, CM at each block's end, ``block_iters`` apart) over the last
+    ``numerics.settle_window`` iterations, on a residual at least
     ``numerics.settle_orders`` below its ``peak``."""
     if numerics.forces_tol is None or not (peak > 0.0 and last > 0.0):
         return False
+    window = window_blocks(numerics, block_iters)
     return (np.log10(peak / last) >= numerics.settle_orders
-            and all(cl_spread(h) < numerics.forces_tol for h in coefficients))
+            and all(cl_spread(h, window) < numerics.forces_tol for h in coefficients))
 
 
 def make_stepper(case: Case, grid: Atlas, freestream: Array | None = None,
@@ -229,8 +241,13 @@ def warm_start(fresh: Array, initial: Array, grid: Atlas) -> Array:
     return jnp.where(grid.interior, initial, fresh)
 
 
+RESIDUAL_NORM = "rate"
+"""What ``summary.json`` ``convergence.residual_peak`` measures (``ResidualOperator.norm``):
+a restart continues from a peak only of the same norm."""
+
+
 def run(case: Case, grid: Atlas | None = None, log: RunLog | None = None, devices: Sequence | None = None,
-        *, initial: Array | None = None) -> Result:
+        *, initial: Array | None = None, peak: float = 0.0) -> Result:
     """March ``case`` to steady state on ``grid`` (default: ``case.grid()``),
     after its ``sequencing`` coarser grids, each started from the one before.
     ``log`` (default: silent) follows the run: console lines and
@@ -239,12 +256,16 @@ def run(case: Case, grid: Atlas | None = None, log: RunLog | None = None, device
     (``numerics/slabs.py``). Only the case's own grid is split; its coarser
     levels, small, run on one device. ``initial``, a field on ``grid`` (a
     previous solution at nearby conditions), starts the run instead of the
-    freestream, without grid sequencing (``make_stepper``)."""
+    freestream, without grid sequencing (``make_stepper``); ``peak``, with
+    it, the residual peak of the run it continues (``summary.json``
+    ``convergence.residual_peak``), the reference of ``tol`` and of the
+    settling test: a restart is judged against its source run's peak, not
+    its own first residual."""
     grid = case.grid() if grid is None else grid
     log = RunLog(console=None) if log is None else log
     devices = tuple(devices) if devices is not None and len(devices) > 1 else None
     if initial is not None:
-        return replace(_march(case, grid, log, None, devices, initial=initial), table=log.table())
+        return replace(_march(case, grid, log, None, devices, initial=initial, peak=peak), table=log.table())
     levels, start = [], None
     for level in range(case.sequencing, 0, -1):
         coarse = case.grid(coarsen=level)
@@ -261,7 +282,7 @@ def run(case: Case, grid: Atlas | None = None, log: RunLog | None = None, device
 
 
 def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | None,
-           devices: Sequence | None = None, *, initial: Array | None = None) -> Result:
+           devices: Sequence | None = None, *, initial: Array | None = None, peak: float = 0.0) -> Result:
     """One grid to steady state, from freestream, from ``start``, a coarser
     grid's solution ``(U, atlas)``, or from ``initial`` on this grid."""
     flow, numerics = case.flow, case.numerics
@@ -275,7 +296,7 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
 
     cl_history: list[float] = []
     coefficients: list[tuple[float, float, float]] = []
-    peak = [0.0]
+    start_peak, peak = float(peak), [float(peak)]
 
     def on_block(index: int, current, monitors: Monitors) -> bool:
         residuals = monitors.residual
@@ -287,12 +308,12 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
         coefficients.append(last)
         log(index * case.block_iters, monitors, peak[0])
         # NaN (too few blocks) compares false: a short run never stops here.
-        return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]))
+        return settled(numerics, np.transpose(coefficients), peak[0], float(residuals[-1]), case.block_iters)
 
     state, history = run_to_steady(
         step, state,
         max_iters=numerics.max_iters, tol=numerics.tol, block_iters=case.block_iters,
-        on_block=on_block, finite_check=lambda s: jnp.all(jnp.isfinite(s.U)), slabs=devices,
+        on_block=on_block, finite_check=lambda s: jnp.all(jnp.isfinite(s.U)), slabs=devices, peak=start_peak,
     )
     return Result(
         case=case, grid=grid, U=state.U,
@@ -300,3 +321,4 @@ def _march(case: Case, grid: Atlas, log: RunLog, start: tuple[Array, Atlas] | No
         history=history, cl_history=np.asarray(cl_history),
         timing=Timing.of(history, case.block_iters, grid.cells, devices=len(devices) if devices else 1),
     )
+

@@ -104,7 +104,7 @@ upper surface, by the shock.)
 |---|---|
 | `res rho` | L2 norm of the density residual (what convergence is judged on) |
 | `orders` | how far it has fallen from its peak, in powers of ten |
-| `res max`, `at x y` | the largest residual of any cell, and where it is: it shows where the solution is still changing (a shock, a trailing edge, a bad cell). It is each cell's net flux, not divided by the cell's size, so early in a run a large cell far out can hold it |
+| `res max`, `at x y` | the largest residual of any cell, and where it is: it shows where the solution is still changing (a shock, a trailing edge, a bad cell). It is each cell's net flux divided by its volume (the rate of change), so it points at the cells that are still moving, whatever their size |
 | `CFL` | the pseudo-time step; it grows while the solver succeeds |
 | `CL`, `CD`, `CM` | the force coefficients now |
 
@@ -119,7 +119,7 @@ At the first of:
 | exit | meaning |
 |---|---|
 | `converged` | the density residual fell by a factor `convergence.tol` (default 1e-12) from its peak |
-| `settled` | CL, CD and CM each varied by less than `convergence.forces_tol` (1e-4) over the last quarter of the run, and the residual is at least `convergence.settle_orders` (2) orders below its peak |
+| `settled` | CL, CD and CM each varied by less than `convergence.forces_tol` (1e-4) over the last `convergence.settle_window` (500) iterations, and the residual is at least `convergence.settle_orders` (2) orders below its peak |
 | `max_iters` | `convergence.max_iters` reached |
 | `stalled` | a whole block of iterations changed nothing (every step rejected) |
 | `non_finite` | the solution blew up |

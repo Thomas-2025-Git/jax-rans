@@ -211,3 +211,63 @@ def test_vorticity_has_a_finite_derivative_where_it_vanishes(dim) -> None:
     assert np.array_equal(np.asarray(tangent), np.zeros(5))
     g = jnp.asarray(np.random.default_rng(1).standard_normal((dim, dim, 5)))
     assert bool(jnp.all(jnp.isfinite(jax.jvp(vorticity_magnitude, (g,), (jnp.ones_like(g),))[1])))
+
+
+def test_cell_relaxation_bounds_only_the_cells_that_need_it() -> None:
+    """One cell with a wild update: per-cell relaxation bounds it to the
+    fraction and leaves every other cell's update whole (the global factor
+    would shrink them all), and reports the share of bounded cells."""
+    from jaxrans.solvers.implicit import change_ratio, change_ratios, relax, relax_cells
+
+    grid, fl = o_grid(), flow()
+    op = make_residual(atlas_of(grid, 2, True), fl, NumericsConfig(limiter="none"))
+    U = initial_state(op).U
+    interior = op.atlas.interior
+    dU = 1e-3 * jnp.abs(U)                                   # small everywhere: 0.1% changes
+    cell = tuple(int(i) for i in np.argwhere(np.asarray(interior))[len(np.argwhere(np.asarray(interior))) // 2])
+    dU = dU.at[(slice(None),) + cell].set(3.0 * jnp.abs(U[(slice(None),) + cell]))   # one wild cell
+    per_cell, smallest, bounded, where, variable = relax_cells(dU, U, fl.gamma, 0.2, interior)
+    ratio = np.asarray(change_ratio(per_cell, U, fl.gamma))
+    assert ratio[cell] <= 0.2 + 1e-12
+    others = np.asarray(interior).copy()
+    others[cell] = False
+    assert np.array_equal(np.asarray(per_cell)[:, others], np.asarray(dU)[:, others])
+    assert 0.0 < float(smallest) < 1.0
+    assert float(bounded) == 1.0 / int(np.sum(np.asarray(interior)))
+    assert int(where) == int(np.ravel_multi_index(cell, np.shape(interior)))      # where, and why
+    expected = int(np.argmax(np.asarray(change_ratios(dU, U, fl.gamma))[(slice(None),) + cell]))
+    assert int(variable) == expected
+    _, omega = relax(dU, U, fl.gamma, 0.2)                   # the global factor: everyone shrinks
+    assert float(omega) == float(smallest)
+    whole, one, none, _, nothing = relax_cells(dU, U, fl.gamma, None, interior)
+    assert whole is dU and float(one) == 1.0 and float(none) == 0.0 and int(nothing) == -1
+
+
+def test_local_cfl_cuts_the_held_cells_and_lets_the_others_recover() -> None:
+    """A bounded cell's CFL factor is cut, every other one grows back to at
+    most 1, none falls below LOCAL_MIN; a step keeps them in that range."""
+    import jax
+
+    from jaxrans.core.config import ImplicitConfig
+    from jaxrans.solvers import implicit
+
+    local = jnp.asarray([[1.0, 0.5, 1.0, 2e-4]])
+    held = jnp.asarray([[True, False, False, True]])
+    got = np.asarray(implicit.local_factors(local, held, 4.0, 1.3))
+    assert np.allclose(got, [[0.25, 0.65, 1.0, implicit.LOCAL_MIN]])
+
+    grid, fl = o_grid(), flow()
+    num = NumericsConfig(limiter="none", solver="implicit")
+    op = make_residual(atlas_of(grid, 2, True), fl, num)
+    config = ImplicitConfig(max_relative_update=0.2, local_cfl=True)
+    step = jax.jit(implicit.make_newton_step(op, config, make_residual(atlas_of(grid, 2, True), fl, num, True)))
+    state = implicit.initial_state(op, config)
+    assert state.local.shape == (1,) + state.U.shape[1:]
+    for _ in range(3):
+        state, _ = step(state)
+    factors = np.asarray(state.local)
+    assert bool(jnp.all(jnp.isfinite(state.U)))
+    assert factors.min() >= implicit.LOCAL_MIN and factors.max() <= 1.0
+    with pytest.raises(ValueError, match="local_cfl"):
+        ImplicitConfig(local_cfl=True)                       # no max_relative_update
+

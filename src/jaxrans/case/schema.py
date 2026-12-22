@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core import constants
-from ..core.config import TURBULENCE_MODELS, ImplicitConfig, NumericsConfig
+from ..core.config import RELAXATIONS, TURBULENCE_MODELS, ImplicitConfig, NumericsConfig
 from ..mesh.assemble import FORMATS
 from ..mesh.block import CONDITION_KINDS
 from ..mesh.generate import Spacing
@@ -196,6 +196,11 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
         Key("krylov_success", "number", _I.krylov_success, "linear residual reduction for the CFL to grow"),
         Key("max_relative_update", "number|null", _I.max_relative_update, "bound on a step's relative change "
             "of density, pressure and nu~ (0.2 for SA at incidence)"),
+        Key("relaxation", "string", _I.relaxation, "how `max_relative_update` bounds a step: `cell`, each cell "
+            "by its own factor, the CFL still growing while at most 0.1% of the cells are bounded; `global`, "
+            "every cell by the worst cell's factor (before Dec 2026)", choices=RELAXATIONS),
+        Key("local_cfl", "boolean", _I.local_cfl, "a cell whose update is bounded gets its own CFL, cut by "
+            "`cfl_cutback` and grown back by `cfl_growth` (needs `relaxation: cell`)"),
     ),
     "convergence": (
         Key("max_iters", "integer", _N.max_iters, "iteration ceiling"),
@@ -203,8 +208,9 @@ NUMERICAL: dict[str, tuple[Key, ...]] = {
         Key("settle_orders", "number", _N.settle_orders, "least drop of the residual from its peak, orders of "
             "magnitude, for `forces_tol` to stop a run as settled"),
         Key("forces_tol", "number|null", _N.forces_tol, "stop once CL, CD and CM each vary by less than "
-            "this over the last quarter of the iterations (at least four blocks there); null: run to `tol` "
-            "or `max_iters`"),
+            "this over the last `settle_window` iterations; null: run to `tol` or `max_iters`"),
+        Key("settle_window", "integer", _N.settle_window, "iterations over which `forces_tol` judges the "
+            "forces (at least four blocks; before Dec 2026: the last quarter of the run)"),
         Key("grid_sequencing", "integer", 0, "solve first on this many coarser grids, each the next with "
             "every other node (cell counts, patch and interface limits must stay even), each to settled "
             "forces or `max_iters`, and start the next from it; 0: the grid only"),

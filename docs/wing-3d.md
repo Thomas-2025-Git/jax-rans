@@ -177,6 +177,14 @@ lower surfaces, with the sonic line, and a 3D view:
 (The script assumes the layout of this grid family: the wall on `j = 0`, `i`
 along the span, `k` round the section from the leading edge.)
 
+Any grid layout: `python scripts/plot_readme_dpw.py RESULT_DIR --out DIR`
+draws the whole aircraft from a half-model result (mirrored about `y = 0`),
+the wall pressure with streamlines (the figure at the top of the README) and
+the skin-friction magnitude. Here the DPW-5 CRM wing-body, M 0.85, 2.25 deg,
+on the workshop's L1 grid:
+
+![NASA CRM wing-body, skin-friction magnitude](figures/dpw_cf.png)
+
 ## 6. Cost
 
 Measured on this wing (SA, case 2308), from the freestream:

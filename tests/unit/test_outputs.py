@@ -95,8 +95,12 @@ def test_the_history_has_a_row_per_iteration_across_grids(tmp_path) -> None:
 
     def block(n, start):
         r = np.geomspace(start, start / 10, n)
+        bounded = start == 1.0                  # the first block of each grid has a bounded cell
         return Monitors(r, np.stack([r, r, r, r], axis=1), 2 * r, np.full(n, 4), np.full(n, 10.0),
-                        np.full(n, 0.1), np.ones(n), np.full(n, 0.3), np.full(n, 0.02), np.full(n, -0.1))
+                        np.full(n, 0.1), np.ones(n), np.full(n, 0.3), np.full(n, 0.02), np.full(n, -0.1),
+                        np.stack([2 * r, 3 * r, 4 * r, 5 * r], axis=1), np.tile([4, 1, 2, 5], (n, 1)),
+                        np.full(n, 0.01 if bounded else 0.0), np.full(n, 5 if bounded else 0),
+                        np.full(n, 2 if bounded else -1))
 
     for level in (1, 0):
         log.level(level, atlas)
@@ -110,6 +114,14 @@ def test_the_history_has_a_row_per_iteration_across_grids(tmp_path) -> None:
     np.testing.assert_array_equal(saved["Level"], [1] * 10 + [0] * 10)
     np.testing.assert_allclose(saved["Res_Max_X"], 2.0)                 # flat cell 4 of a 3 x 2 canvas
     np.testing.assert_allclose(saved["CL"], 0.3)
+    np.testing.assert_allclose(saved["Res_Max_Energy_X"], 2.0)          # flat cell 5 is (2, 1)
+    np.testing.assert_allclose(saved["Res_Max_Energy_Y"], 1.0)
+    np.testing.assert_allclose(saved["Res_Max_MomentumY"] / saved["Res_Density"], 4.0)
+    first = np.tile(np.repeat([True, False], 5), 2)
+    np.testing.assert_array_equal(saved["Bound_Var"], np.where(first, 2, -1))
+    np.testing.assert_allclose(saved["Bound_X"][first], 2.0)
+    np.testing.assert_allclose(saved["Bound_Y"][first], 1.0)
+    assert np.all(np.isnan(saved["Bound_X"][~first]))                    # nothing bounded: no location
 
 
 def test_a_written_result_restarts_on_its_own_grid_only(tmp_path) -> None:

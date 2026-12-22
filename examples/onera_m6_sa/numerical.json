@@ -8,7 +8,8 @@
         "solver": "implicit"
     },
     "implicit": {
-        "max_relative_update": 0.2
+        "max_relative_update": 0.2,
+        "local_cfl": true
     },
     "convergence": {
         "max_iters": 1500,

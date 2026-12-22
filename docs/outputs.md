@@ -150,14 +150,21 @@ airfoil: slat 0, main 1, flap 2).
 | `Iteration` | counts on across grid-sequencing levels |
 | `Level` | grid-sequencing level: 0 is the case's grid, `k` is `2^k` times coarser |
 | `Time_s` | seconds since the start (interpolated inside a block of iterations) |
-| `Res_<equation>` | L2 norm of each equation's residual, volume-weighted |
-| `Res_Max`, `Res_Max_X/Y/Z` | the largest density residual of any cell, and where |
+| `Res_<equation>` | each equation's residual rate (net flux / cell volume, the pseudo-time derivative): its volume-weighted L2 norm |
+| `Res_Max`, `Res_Max_X/Y/Z` | the largest density residual rate of any cell, and where |
 | `CFL` | the pseudo-time step's CFL number |
 | `Linear_Reduction` | how far the linear solve reduced its residual (implicit solver; smaller is better) |
 | `Relaxation` | the fraction of the Newton update taken (1 is a full step) |
 | `CL`, `CD`, `CM` | force coefficients after the iteration |
+| `Res_Max_<equation>`, `Res_Max_<equation>_X/Y/Z` | the largest residual rate of each other equation (momentum, energy, `NuTilde`), and where |
+| `Bound_Share` | implicit, `relaxation: cell`: the share of cells whose update was bounded by `max_relative_update` |
+| `Bound_X/Y/Z` | the centre of the cell with the smallest factor (`Relaxation`); empty when no cell was bounded |
+| `Bound_Var` | the quantity that set that factor: 0 density, 1 pressure, 2 `nu~`; -1 when no cell was bounded |
 
 `Res_Density` is the residual that decides convergence (`convergence.tol`).
+
+A run whose residual stops falling while `Bound_Share` stays above zero is
+held back by a few cells: `Bound_X/Y/Z` and `Bound_Var` say which and why.
 
 ## `summary.json`
 

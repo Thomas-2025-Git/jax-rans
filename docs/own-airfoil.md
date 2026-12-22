@@ -177,7 +177,7 @@ jaxrans sweep my_airfoil --alpha -4 12 2
 Each angle starts from the previous one's solution, and stops as soon as it
 converges or settles. `sweep.csv` has one row per angle: alpha, Mach, CL,
 CD, friction drag, CM, orders of residual drop, iterations, the spread of CL
-over the last quarter of the run, and how the point ended (`Exit`). Each
+over the last `settle_window` iterations, and how the point ended (`Exit`). Each
 angle also gets its own result folder. Near and past stall, look at the
 `Exit` column: a steady solver cannot converge a flow that is really
 unsteady.

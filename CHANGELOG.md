@@ -2,6 +2,69 @@
 
 ## Unreleased
 
+- **A per-cell CFL, `implicit.local_cfl` (off by default).** A cell whose
+  update hits `max_relative_update` gets its own CFL, cut by `cfl_cutback`
+  and grown back by `cfl_growth`; the rest of the grid keeps the global one.
+  It stops a few cells, where the linear solve is poor at high CFL, from
+  drifting a step at a time into a state that is positive but meaningless
+  and then holding the whole run. SuperWing 0 L0 (4.1M cells, M 0.77,
+  2.3 deg) from the freestream: collapsed and stalled at 2.2 orders without
+  it, settled with it (5.96 orders, CL within 2e-6 of a grid-sequenced run);
+  with grid sequencing too, 21 % faster. Cases that already converged:
+  same forces, the same number of steps or fewer. Set in the ONERA M6
+  example; recommended for fine 3D grids (good-practice).
+- **README front figure: the NASA CRM wing-body (DPW-5)**, wall pressure
+  with streamlines; `scripts/plot_readme_dpw.py` draws it, and the
+  skin-friction magnitude, from a half-model result.
+- **A step whose linear solve barely reduced anything cuts the CFL**
+  (reduction 0.9 or above), with every Jacobian. Before, such a step was
+  accepted and the CFL held: DPW-5 L1 at `cfl_max` 1e4 took null steps
+  from step 350 on. Runs that never reach 0.9 are unchanged.
+- **Docs: grid sequencing for 3D cases** (good-practice): DPW-5 L1 with 3
+  levels settles 1.4 times faster, CL within 1e-3 2.8 times faster.
+- **Where a run is held back.** `history.csv` gains, per iteration, the
+  share of cells whose update was bounded (`Bound_Share`), where the
+  smallest factor was (`Bound_X/Y/Z`) and which quantity set it
+  (`Bound_Var`: density, pressure, `nu~`), and the largest residual of every
+  equation with its location (`Res_Max_<equation>`); columns appended at the
+  end.
+- **Settled forces are judged over a fixed window**,
+  `convergence.settle_window` (500 iterations, at least four blocks),
+  instead of the last quarter of the run: a slow monotone drift no longer
+  keeps a long run open as the window grows with it. A run shorter than the
+  window never settles (before: 16 blocks).
+
+- **A case split over several GPUs reads its monitors reliably.** The
+  per-step reports are now returned replicated on every device; before, the
+  compiler could leave one without a sharding on large grids (SuperWing L0,
+  3.7M cells, four A100s) and the run failed reading it after the first
+  block. Results unchanged.
+- **The residual norm measures the rate R / V.** `Res_<equation>`, the
+  console's `res rho` and the convergence tests (`tol`, `settle_orders`) use
+  the volume-weighted L2 norm of each cell's net flux divided by its volume
+  (the pseudo-time derivative); `res max` and `Res_Max_X/Y/Z` the largest
+  such rate. Before, the net flux itself was weighted by the volume: a cell
+  counted ~V^3 in terms of its rate, and on a wing grid (volumes spanning
+  1e11) the far field made up 99.998% of the norm, blind to the wall cells.
+  Residual values and orders differ from earlier runs and documentation
+  excerpts; forces at convergence do not.
+- **A restart is judged against the run it continues.** `summary.json`
+  records `convergence.residual_peak` (and `residual_norm`); `jaxrans run
+  --restart` starts the running peak there, so `tol` and `settle_orders`
+  count from the source run's peak. Before, a restart started from its own,
+  already low residual and could not settle (a 1.39M-cell wing ran 1800
+  steps with flat forces).
+- **The step bound is per cell** (`implicit.relaxation`, default `cell`;
+  `global` keeps the old behaviour): `max_relative_update` bounds each
+  cell's update by its own factor instead of one factor set by the worst
+  cell, and the CFL keeps growing while at most 0.1% of the cells are
+  bounded. A few cells (a wing tip's trailing edge) no longer hold every
+  other cell's step and the CFL back. Same converged forces; measured with
+  bound 0.2: CRM 450k settled in 1840 steps (global: stalled at 1.2 orders
+  after 6000); SuperWing 467k in 800 (global: unsettled at 4000); ONERA M6
+  135k in 480 (1560); NACA 0012 and RAE 2822 identical forces, as many or
+  fewer steps. Not a fix for flows that do not settle (30P30N).
+
 Breaking: the output files, the command line and the temperature keys changed.
 
 - **Outputs for ParaView and Tecplot.** A result folder holds `volume.cgns`
